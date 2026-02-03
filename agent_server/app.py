@@ -79,14 +79,20 @@ def email(hcp_id: str, action_hint: Optional[str] = None):
 
 @app.get("/api/contacts")
 def contacts(rep_id: Optional[str] = None):
-    return fetch_contacts(rep_id or DEFAULT_REP_ID)
+    try:
+        return fetch_contacts(rep_id or DEFAULT_REP_ID)
+    except Exception:
+        return []
 
 
 @app.get("/api/signals")
 def signals(hcp_id: str):
-    signals_data = ucf_hcp_signals(hcp_id)
-    segment_data = ucf_hcp_segment(hcp_id)
-    return {**signals_data, **segment_data}
+    try:
+        signals_data = ucf_hcp_signals(hcp_id)
+        segment_data = ucf_hcp_segment(hcp_id)
+        return {**signals_data, **segment_data}
+    except Exception:
+        return {"hcp_id": hcp_id, "segment": "Unknown"}
 
 
 def _mount_static() -> None:

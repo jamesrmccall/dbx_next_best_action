@@ -42,7 +42,9 @@ databricks bundle deploy --target dev
 
 5. Set bundle variables for the target: `var.existing_cluster_id`, `var.warehouse_id`, `var.catalog`, `var.schema`, and `var.model`.
 6. Run the `setup_nba_data` job to create tables, functions, and synthetic data.
-7. In the Databricks App settings, add environment variables for `DATABRICKS_HOST`, `DATABRICKS_TOKEN`, `DATABRICKS_WAREHOUSE_ID`, `NBA_CATALOG`, `NBA_SCHEMA`, and `NBA_MODEL`.
+7. In Databricks App settings, bind app resources:
+   - resource key `serving_endpoint` for model inference
+   - resource key `sql_warehouse` for SQL tool execution
 8. Build the UI (optional). The app entrypoint will attempt to build the React UI if `app/dist` is missing.
 9. Start the Databricks App and open it in the browser.
 
@@ -80,6 +82,13 @@ npm run dev
 
 `app.yaml` provides a Databricks App entrypoint that runs `agent_server.app:app`.
 The server exposes `/invocations` for agent execution and `/api/*` for the UI.
+It maps app resources to env vars via:
+
+- `SERVING_ENDPOINT <- serving_endpoint`
+- `DATABRICKS_WAREHOUSE_ID <- sql_warehouse`
+
+Databricks App runtime already injects `DATABRICKS_HOST`, `DATABRICKS_CLIENT_ID`, and
+`DATABRICKS_CLIENT_SECRET`, which this app uses for OAuth M2M auth.
 
 The entrypoint will build the React app (`npm install` + `npm run build`) if `app/dist` is missing.
 
@@ -101,11 +110,13 @@ Example `/invocations` payload:
 Environment variables used by agent code:
 
 - `DATABRICKS_HOST`
-- `DATABRICKS_TOKEN`
+- `DATABRICKS_CLIENT_ID`
+- `DATABRICKS_CLIENT_SECRET`
 - `DATABRICKS_WAREHOUSE_ID`
+- `SERVING_ENDPOINT`
 - `NBA_CATALOG` (default: `main`)
 - `NBA_SCHEMA` (default: `nba_demo`)
-- `NBA_MODEL` (default: `databricks-gpt-5-2`)
+- `NBA_MODEL` (defaults to `SERVING_ENDPOINT` if present)
 
 For OpenAI Agents SDK, ensure the OpenAI-compatible client is configured to point at the
 Databricks serving endpoint. If you use `databricks-openai`, set the endpoint and auth according

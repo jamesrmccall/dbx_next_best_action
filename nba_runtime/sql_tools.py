@@ -1,4 +1,5 @@
 import json
+import os
 import time
 from typing import Any, Dict
 
@@ -8,6 +9,17 @@ from nba_runtime.config import CATALOG, SCHEMA, WAREHOUSE_ID
 
 
 def _get_client() -> WorkspaceClient:
+    host = os.environ.get("DATABRICKS_HOST", "")
+    if host and not host.startswith("http://") and not host.startswith("https://"):
+        host = f"https://{host}"
+
+    client_id = os.environ.get("DATABRICKS_CLIENT_ID")
+    client_secret = os.environ.get("DATABRICKS_CLIENT_SECRET")
+
+    if host and client_id and client_secret:
+        return WorkspaceClient(host=host, client_id=client_id, client_secret=client_secret)
+    if host:
+        return WorkspaceClient(host=host)
     return WorkspaceClient()
 
 
@@ -25,7 +37,10 @@ def _await_statement(client: WorkspaceClient, statement_id: str, timeout_s: int 
 def execute_sql(statement: str) -> Dict[str, Any]:
     client = _get_client()
     if not WAREHOUSE_ID:
-        raise ValueError("DATABRICKS_WAREHOUSE_ID is required to execute SQL")
+        raise ValueError(
+            "DATABRICKS_WAREHOUSE_ID is required to execute SQL. "
+            "Bind app resource 'sql_warehouse' in Databricks App settings."
+        )
 
     resp = client.statement_execution.execute_statement(
         warehouse_id=WAREHOUSE_ID,

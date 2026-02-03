@@ -4,8 +4,12 @@ command:
   - -m
   - agent_server.entrypoint
 env:
+  - name: SERVING_ENDPOINT
+    valueFrom: serving_endpoint
+  - name: DATABRICKS_WAREHOUSE_ID
+    valueFrom: sql_warehouse
   - name: NBA_MODEL
-    value: databricks-gpt-5-2
+    valueFrom: serving_endpoint
   - name: NBA_CATALOG
     value: main
   - name: NBA_SCHEMA
