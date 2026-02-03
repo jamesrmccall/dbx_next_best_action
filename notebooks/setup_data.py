@@ -43,7 +43,7 @@ sql_path = repo_root / "sql" / "create_tables.sql"
 with open(sql_path, "r", encoding="utf-8") as f:
     ddl_lines = [line for line in f if not line.lstrip().startswith("--")]
 
-ddl = "".join(ddl_lines)
+ddl = "\n".join(ddl_lines)
 for statement in [s.strip() for s in ddl.split(";") if s.strip()]:
     spark.sql(statement)
 
@@ -68,7 +68,7 @@ gold_sql_path = repo_root / "sql" / "create_gold_tables.sql"
 with open(gold_sql_path, "r", encoding="utf-8") as f:
     gold_lines = [line for line in f if not line.lstrip().startswith("--")]
 
-gold_sql = "".join(gold_lines)
+gold_sql = "\n".join(gold_lines)
 for statement in [s.strip() for s in gold_sql.split(";") if s.strip()]:
     spark.sql(statement)
 
