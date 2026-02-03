@@ -2,11 +2,33 @@
 import os
 from pathlib import Path
 
-# Resolve repo root (assumes notebook is run from the repo directory or a Databricks Repo mount)
-repo_root = Path(os.getcwd())
-if not (repo_root / "data").exists():
-    # Fallback: adjust this path if you run from a Databricks Repo
-    repo_root = Path("/Workspace/Repos/<user>/dbx_next_best_action")
+
+def resolve_repo_root() -> Path:
+    # 1) Use bundle root if provided by Databricks
+    bundle_root = os.environ.get("DATABRICKS_BUNDLE_ROOT")
+    if bundle_root:
+        return Path(bundle_root)
+
+    # 2) Use file location when running as a .py notebook
+    try:
+        here = Path(__file__).resolve()
+        for parent in [here.parent, *here.parents]:
+            if (parent / "bundle.yaml").exists():
+                return parent
+    except NameError:
+        pass
+
+    # 3) Walk up from current working directory
+    cwd = Path.cwd()
+    for parent in [cwd, *cwd.parents]:
+        if (parent / "bundle.yaml").exists():
+            return parent
+
+    # 4) Final fallback: assume repo is at CWD
+    return cwd
+
+
+repo_root = resolve_repo_root()
 
 # COMMAND ----------
 
