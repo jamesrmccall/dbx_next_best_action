@@ -33,10 +33,17 @@ repo_root = resolve_repo_root()
 # COMMAND ----------
 
 # Create tables
+catalog = os.environ.get("NBA_CATALOG", "main")
+schema = os.environ.get("NBA_SCHEMA", "nba_demo")
+spark.sql(f"CREATE SCHEMA IF NOT EXISTS {catalog}.{schema}")
+spark.sql(f"USE CATALOG {catalog}")
+spark.sql(f"USE SCHEMA {schema}")
+
 sql_path = repo_root / "sql" / "create_tables.sql"
 with open(sql_path, "r", encoding="utf-8") as f:
-    ddl = f.read()
+    ddl_lines = [line for line in f if not line.lstrip().startswith("--")]
 
+ddl = "".join(ddl_lines)
 for statement in [s.strip() for s in ddl.split(";") if s.strip()]:
     spark.sql(statement)
 
