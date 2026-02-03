@@ -1,16 +1,10 @@
 import json
 import time
-from dataclasses import dataclass
 from typing import Any, Dict
 
 from databricks.sdk import WorkspaceClient
 
 from agents.config import CATALOG, SCHEMA, WAREHOUSE_ID
-
-
-@dataclass
-class SqlResult:
-    data: Dict[str, Any]
 
 
 def _get_client() -> WorkspaceClient:
@@ -82,4 +76,23 @@ def ucf_email_personalization(hcp_id: str) -> Dict[str, Any]:
 
 
 def fetch_contacts(rep_id: str, limit: int = 200) -> list[Dict[str, Any]]:
-    statement = f\"\"\"\n+    SELECT\n+      p.hcp_id,\n+      concat(p.first_name, ' ', p.last_name) AS name,\n+      p.specialty,\n+      p.institution,\n+      coalesce(i.last_interaction_sentiment, 'neutral') AS lastInteraction,\n+      get_json_object(ucf_hcp_segment(p.hcp_id), '$.segment') AS segment\n+    FROM {CATALOG}.{SCHEMA}.sales_rep_patch sp\n+    JOIN {CATALOG}.{SCHEMA}.hcp_profile p ON sp.hcp_id = p.hcp_id\n+    LEFT JOIN (\n+      SELECT hcp_id, max_by(last_interaction_sentiment, month) AS last_interaction_sentiment\n+      FROM {CATALOG}.{SCHEMA}.hcp_monthly_interactions\n+      GROUP BY hcp_id\n+    ) i ON p.hcp_id = i.hcp_id\n+    WHERE sp.rep_id = '{rep_id}'\n+    LIMIT {limit}\n+    \"\"\"\n+    result = execute_sql(statement)\n+    return _rows_as_dicts(result)\n*** End Patch"}}
+    statement = f"""
+    SELECT
+      p.hcp_id,
+      concat(p.first_name, ' ', p.last_name) AS name,
+      p.specialty,
+      p.institution,
+      coalesce(i.last_interaction_sentiment, 'neutral') AS lastInteraction,
+      get_json_object(ucf_hcp_segment(p.hcp_id), '$.segment') AS segment
+    FROM {CATALOG}.{SCHEMA}.sales_rep_patch sp
+    JOIN {CATALOG}.{SCHEMA}.hcp_profile p ON sp.hcp_id = p.hcp_id
+    LEFT JOIN (
+      SELECT hcp_id, max_by(last_interaction_sentiment, month) AS last_interaction_sentiment
+      FROM {CATALOG}.{SCHEMA}.hcp_monthly_interactions
+      GROUP BY hcp_id
+    ) i ON p.hcp_id = i.hcp_id
+    WHERE sp.rep_id = '{rep_id}'
+    LIMIT {limit}
+    """
+    result = execute_sql(statement)
+    return _rows_as_dicts(result)
