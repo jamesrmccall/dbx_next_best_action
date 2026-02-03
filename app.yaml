@@ -5,12 +5,16 @@ command:
   - agent_server.entrypoint
 env:
   - name: SERVING_ENDPOINT
-    valueFrom: serving_endpoint
+    valueFrom: serving-endpoint
   - name: DATABRICKS_WAREHOUSE_ID
-    valueFrom: sql_warehouse
+    valueFrom: sql-warehouse
   - name: NBA_MODEL
-    valueFrom: serving_endpoint
+    valueFrom: serving-endpoint
   - name: NBA_CATALOG
     value: main
   - name: NBA_SCHEMA
     value: nba_demo
+  - name: NBA_ALLOW_FALLBACK
+    value: "false"
+  - name: NBA_DISABLE_OPENAI_TRACING
+    value: "true"

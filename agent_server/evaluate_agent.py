@@ -1,11 +1,11 @@
 import mlflow
 
-from nba_runtime.config import EXPERIMENT_NAME
+from nba_runtime.config import get_settings
 from nba_runtime.mlflow_wrappers import UnifiedResponsesAgent
 
 
 def main() -> None:
-    mlflow.set_experiment(EXPERIMENT_NAME)
+    mlflow.set_experiment(get_settings().experiment_name)
     agent = UnifiedResponsesAgent()
     sample_inputs = [
         {"hcp_id": "HCP-00001", "mode": "nba"},

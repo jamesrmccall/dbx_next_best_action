@@ -1,11 +1,11 @@
 import mlflow
 
-from nba_runtime.config import EXPERIMENT_NAME
+from nba_runtime.config import get_settings
 from nba_runtime.mlflow_wrappers import UnifiedResponsesAgent
 
 
 def register_models() -> None:
-    mlflow.set_experiment(EXPERIMENT_NAME)
+    mlflow.set_experiment(get_settings().experiment_name)
 
     with mlflow.start_run(run_name="nba_unified_agent"):
         mlflow.pyfunc.log_model(

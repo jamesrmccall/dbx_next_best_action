@@ -43,8 +43,8 @@ databricks bundle deploy --target dev
 5. Set bundle variables for the target: `var.existing_cluster_id`, `var.warehouse_id`, `var.catalog`, `var.schema`, and `var.model`.
 6. Run the `setup_nba_data` job to create tables, functions, and synthetic data.
 7. In Databricks App settings, bind app resources:
-   - resource key `serving_endpoint` for model inference
-   - resource key `sql_warehouse` for SQL tool execution
+   - resource key `serving-endpoint` for model inference
+   - resource key `sql-warehouse` for SQL tool execution
 8. Build the UI (optional). The app entrypoint will attempt to build the React UI if `app/dist` is missing.
 9. Start the Databricks App and open it in the browser.
 
@@ -84,13 +84,22 @@ npm run dev
 The server exposes `/invocations` for agent execution and `/api/*` for the UI.
 It maps app resources to env vars via:
 
-- `SERVING_ENDPOINT <- serving_endpoint`
-- `DATABRICKS_WAREHOUSE_ID <- sql_warehouse`
+- `SERVING_ENDPOINT <- serving-endpoint`
+- `DATABRICKS_WAREHOUSE_ID <- sql-warehouse`
 
 Databricks App runtime already injects `DATABRICKS_HOST`, `DATABRICKS_CLIENT_ID`, and
 `DATABRICKS_CLIENT_SECRET`, which this app uses for OAuth M2M auth.
 
 The entrypoint will build the React app (`npm install` + `npm run build`) if `app/dist` is missing.
+
+Runtime readiness endpoint:
+
+- `GET /api/health` returns binding and data readiness checks (`warehouse_bound`, `sql_ok`, `tables_ok`, etc.).
+
+Streaming generation endpoint:
+
+- `POST /api/generate/stream` (SSE) accepts `{ "hcp_id": "HCP-00001", "mode": "nba|email", "action_hint": "optional" }`.
+- Event sequence includes `run_started`, tool-call events, `assistant_delta`, `final_output`, and terminal run events.
 
 Example `/invocations` payload:
 

@@ -7,12 +7,18 @@ export type Hcp = {
   segment: string;
 };
 
+export type SalesRep = {
+  rep_id: string;
+  rep_name?: string;
+};
+
 export type NbaResponse = {
   action?: string;
   confidence?: number;
   rationale?: string;
   talking_points?: string[];
   raw?: string;
+  parse_error?: string;
 };
 
 export type EmailResponse = {
@@ -22,10 +28,12 @@ export type EmailResponse = {
   cta?: string;
   closing?: string;
   raw?: string;
+  parse_error?: string;
 };
 
 export type SignalsResponse = {
   hcp_id?: string;
+  segment?: string;
   trx_last_3m?: number;
   nrx_last_3m?: number;
   avg_share_last_3m?: number;
@@ -41,37 +49,79 @@ export type SignalsResponse = {
   form_fills_last_3m?: number;
 };
 
-const mockContacts: Hcp[] = Array.from({ length: 12 }).map((_, i) => ({
-  hcp_id: `HCP-${String(i + 1).padStart(5, "0")}`,
-  name: `Dr. Demo ${i + 1}`,
-  specialty: ["Cardiology", "Endocrinology", "Primary Care"][i % 3],
-  institution: "City Medical Center",
-  lastInteraction: ["Positive", "Neutral", "Negative"][i % 3],
-  segment: ["Growth", "Stable", "At-Risk"][i % 3]
-}));
+export type HealthStatus = {
+  warehouse_bound: boolean;
+  serving_endpoint_bound: boolean;
+  sql_ok: boolean;
+  tables_ok: boolean;
+  model_ok: boolean;
+  missing_config: string[];
+  details?: {
+    missing_objects?: string[];
+    sql_error?: string;
+  };
+};
 
-export async function fetchContacts(): Promise<Hcp[]> {
-  try {
-    const res = await fetch("/api/contacts");
-    if (!res.ok) {
-      throw new Error("Contacts API not available");
-    }
-    const data = (await res.json()) as Hcp[];
-    if (!Array.isArray(data) || data.length === 0) {
-      return mockContacts;
-    }
-    return data;
-  } catch {
-    return mockContacts;
+export type ApiError = {
+  error_code: string;
+  message: string;
+  details?: Record<string, unknown>;
+};
+
+export type GenerateRequest = {
+  hcp_id: string;
+  mode: "nba" | "email";
+  action_hint?: string;
+};
+
+export type RunEventType =
+  | "run_started"
+  | "tool_call_started"
+  | "tool_call_output"
+  | "tool_call_completed"
+  | "assistant_delta"
+  | "final_output"
+  | "run_failed"
+  | "run_completed";
+
+export type RunEvent = {
+  event: RunEventType;
+  data: Record<string, unknown>;
+};
+
+type StreamHandlers = {
+  onEvent: (event: RunEvent) => void;
+};
+
+export function isHealthy(health: HealthStatus | null): boolean {
+  if (!health) return false;
+  return (
+    health.warehouse_bound &&
+    health.serving_endpoint_bound &&
+    health.sql_ok &&
+    health.tables_ok &&
+    health.model_ok
+  );
+}
+
+export async function fetchHealth(): Promise<HealthStatus> {
+  return requestJson<HealthStatus>("/api/health");
+}
+
+export async function fetchSalesReps(): Promise<SalesRep[]> {
+  return requestJson<SalesRep[]>("/api/reps");
+}
+
+export async function fetchContacts(repId?: string): Promise<Hcp[]> {
+  const url = new URL("/api/contacts", window.location.origin);
+  if (repId) {
+    url.searchParams.set("rep_id", repId);
   }
+  return requestJson<Hcp[]>(url.toString());
 }
 
 export async function fetchNba(hcpId: string): Promise<NbaResponse> {
-  const res = await fetch(`/api/nba?hcp_id=${encodeURIComponent(hcpId)}`);
-  if (!res.ok) {
-    throw new Error("NBA API failed");
-  }
-  return await res.json();
+  return requestJson<NbaResponse>(`/api/nba?hcp_id=${encodeURIComponent(hcpId)}`);
 }
 
 export async function fetchEmail(hcpId: string, actionHint?: string): Promise<EmailResponse> {
@@ -80,17 +130,93 @@ export async function fetchEmail(hcpId: string, actionHint?: string): Promise<Em
   if (actionHint) {
     url.searchParams.set("action_hint", actionHint);
   }
-  const res = await fetch(url.toString());
-  if (!res.ok) {
-    throw new Error("Email API failed");
-  }
-  return await res.json();
+  return requestJson<EmailResponse>(url.toString());
 }
 
 export async function fetchSignals(hcpId: string): Promise<SignalsResponse> {
-  const res = await fetch(`/api/signals?hcp_id=${encodeURIComponent(hcpId)}`);
-  if (!res.ok) {
-    throw new Error("Signals API failed");
+  return requestJson<SignalsResponse>(`/api/signals?hcp_id=${encodeURIComponent(hcpId)}`);
+}
+
+export async function streamGeneration(request: GenerateRequest, handlers: StreamHandlers): Promise<void> {
+  const response = await fetch("/api/generate/stream", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(request)
+  });
+
+  if (!response.ok || !response.body) {
+    throw await parseResponseError(response);
   }
-  return await res.json();
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const blocks = buffer.split("\n\n");
+    buffer = blocks.pop() || "";
+    for (const block of blocks) {
+      const event = parseSseBlock(block);
+      if (event) {
+        handlers.onEvent(event);
+      }
+    }
+  }
+
+  if (buffer.trim()) {
+    const event = parseSseBlock(buffer);
+    if (event) {
+      handlers.onEvent(event);
+    }
+  }
+}
+
+function parseSseBlock(block: string): RunEvent | null {
+  let eventName: RunEventType | null = null;
+  const dataLines: string[] = [];
+  for (const line of block.split("\n")) {
+    if (line.startsWith("event:")) {
+      const value = line.slice("event:".length).trim() as RunEventType;
+      eventName = value;
+    } else if (line.startsWith("data:")) {
+      dataLines.push(line.slice("data:".length).trim());
+    }
+  }
+
+  if (!eventName) return null;
+  const raw = dataLines.join("\n");
+  try {
+    const data = JSON.parse(raw) as Record<string, unknown>;
+    return { event: eventName, data };
+  } catch {
+    return { event: eventName, data: { raw } };
+  }
+}
+
+async function requestJson<T>(url: string): Promise<T> {
+  const response = await fetch(url);
+  if (!response.ok) {
+    throw await parseResponseError(response);
+  }
+  return (await response.json()) as T;
+}
+
+async function parseResponseError(response: Response): Promise<ApiError> {
+  try {
+    const body = (await response.json()) as Partial<ApiError>;
+    return {
+      error_code: body.error_code || "request_failed",
+      message: body.message || `Request failed (${response.status})`,
+      details: body.details || {}
+    };
+  } catch {
+    return {
+      error_code: "request_failed",
+      message: `Request failed (${response.status})`,
+      details: {}
+    };
+  }
 }
