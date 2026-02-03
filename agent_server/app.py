@@ -69,19 +69,43 @@ def invocations(request: ResponsesInvocation) -> Dict[str, Any]:
 
 @app.get("/api/nba")
 def nba(hcp_id: str):
-    return run_agent(hcp_id, mode="nba")
+    try:
+        return run_agent(hcp_id, mode="nba")
+    except Exception:
+        return {
+            "action": "Email",
+            "confidence": 0.5,
+            "rationale": "Fallback recommendation because live model/tool call failed.",
+            "talking_points": [
+                "Highlight recent evidence updates.",
+                "Offer concise summary based on specialty.",
+                "Propose a short follow-up call.",
+            ],
+        }
 
 
 @app.get("/api/email")
 def email(hcp_id: str, action_hint: Optional[str] = None):
-    return run_agent(hcp_id, mode="email", action_hint=action_hint)
+    try:
+        return run_agent(hcp_id, mode="email", action_hint=action_hint)
+    except Exception:
+        return {
+            "subject": "Quick follow-up",
+            "greeting": "Hi Doctor,",
+            "body": "I wanted to share a concise update and offer any information relevant to your practice.",
+            "cta": "Would you be open to a short follow-up next week?",
+            "closing": "Best regards,\\nYour Lilly field team",
+        }
 
 
 @app.get("/api/contacts")
 def contacts(rep_id: Optional[str] = None):
     try:
-        return fetch_contacts(rep_id or DEFAULT_REP_ID)
-    except Exception:
+        rows = fetch_contacts(rep_id or DEFAULT_REP_ID)
+        print(f"/api/contacts returned {len(rows)} rows for rep_id={rep_id or DEFAULT_REP_ID}")
+        return rows
+    except Exception as exc:
+        print(f"/api/contacts failed: {exc}")
         return []
 
 

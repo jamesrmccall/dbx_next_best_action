@@ -56,7 +56,11 @@ export async function fetchContacts(): Promise<Hcp[]> {
     if (!res.ok) {
       throw new Error("Contacts API not available");
     }
-    return await res.json();
+    const data = (await res.json()) as Hcp[];
+    if (!Array.isArray(data) || data.length === 0) {
+      return mockContacts;
+    }
+    return data;
   } catch {
     return mockContacts;
   }

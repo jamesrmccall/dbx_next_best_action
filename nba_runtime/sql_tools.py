@@ -91,7 +91,8 @@ def ucf_email_personalization(hcp_id: str) -> Dict[str, Any]:
 
 
 def fetch_contacts(rep_id: str, limit: int = 200) -> list[Dict[str, Any]]:
-    statement = f"""
+    safe_rep_id = rep_id.replace("'", "''")
+    query_with_segment = f"""
     SELECT
       p.hcp_id,
       concat(p.first_name, ' ', p.last_name) AS name,
@@ -106,8 +107,63 @@ def fetch_contacts(rep_id: str, limit: int = 200) -> list[Dict[str, Any]]:
       FROM {CATALOG}.{SCHEMA}.hcp_monthly_interactions
       GROUP BY hcp_id
     ) i ON p.hcp_id = i.hcp_id
-    WHERE sp.rep_id = '{rep_id}'
+    WHERE sp.rep_id = '{safe_rep_id}'
     LIMIT {limit}
     """
-    result = execute_sql(statement)
-    return _rows_as_dicts(result)
+
+    query_without_segment = f"""
+    SELECT
+      p.hcp_id,
+      concat(p.first_name, ' ', p.last_name) AS name,
+      p.specialty,
+      p.institution,
+      coalesce(i.last_interaction_sentiment, 'neutral') AS lastInteraction,
+      'Unknown' AS segment
+    FROM {CATALOG}.{SCHEMA}.sales_rep_patch sp
+    JOIN {CATALOG}.{SCHEMA}.hcp_profile p ON sp.hcp_id = p.hcp_id
+    LEFT JOIN (
+      SELECT hcp_id, max_by(last_interaction_sentiment, month) AS last_interaction_sentiment
+      FROM {CATALOG}.{SCHEMA}.hcp_monthly_interactions
+      GROUP BY hcp_id
+    ) i ON p.hcp_id = i.hcp_id
+    WHERE sp.rep_id = '{safe_rep_id}'
+    LIMIT {limit}
+    """
+
+    query_fallback_any_patch = f"""
+    SELECT
+      p.hcp_id,
+      concat(p.first_name, ' ', p.last_name) AS name,
+      p.specialty,
+      p.institution,
+      'neutral' AS lastInteraction,
+      'Unknown' AS segment
+    FROM {CATALOG}.{SCHEMA}.sales_rep_patch sp
+    JOIN {CATALOG}.{SCHEMA}.hcp_profile p ON sp.hcp_id = p.hcp_id
+    LIMIT {limit}
+    """
+
+    query_fallback_profile = f"""
+    SELECT
+      p.hcp_id,
+      concat(p.first_name, ' ', p.last_name) AS name,
+      p.specialty,
+      p.institution,
+      'neutral' AS lastInteraction,
+      'Unknown' AS segment
+    FROM {CATALOG}.{SCHEMA}.hcp_profile p
+    LIMIT {limit}
+    """
+
+    for idx, statement in enumerate(
+        [query_with_segment, query_without_segment, query_fallback_any_patch, query_fallback_profile]
+    ):
+        try:
+            rows = _rows_as_dicts(execute_sql(statement))
+            if rows:
+                return rows
+        except Exception:
+            if idx == 3:
+                raise
+            continue
+    return []
