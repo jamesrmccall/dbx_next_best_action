@@ -282,6 +282,8 @@ def check_health(*, force_refresh: bool = False, ttl_seconds: int = 30) -> Dict[
     tables_ok = sql_ok and not missing_objects and not object_check_error
 
     details: Dict[str, Any] = {}
+    details["catalog"] = settings.catalog
+    details["schema"] = settings.schema
     if missing_objects:
         details["missing_objects"] = missing_objects
     if object_check_error:
@@ -332,9 +334,21 @@ def _check_required_objects() -> list[str]:
     except Exception as exc:
         raise RuntimeError(f"Failed while checking required tables: {exc}") from exc
 
-    for table_name in REQUIRED_TABLES:
-        if table_name.lower() not in found_tables:
-            missing.append(f"table:{table_name}")
+    # Some workspaces restrict INFORMATION_SCHEMA visibility for app principals.
+    # If metadata comes back empty, fall back to direct object probes.
+    if not found_tables:
+        logger.warning(
+            "information_schema.tables returned 0 rows for %s.%s; probing tables directly",
+            settings.catalog,
+            settings.schema,
+        )
+        for table_name in REQUIRED_TABLES:
+            if not _probe_table_exists(settings.catalog, settings.schema, table_name):
+                missing.append(f"table:{table_name}")
+    else:
+        for table_name in REQUIRED_TABLES:
+            if table_name.lower() not in found_tables:
+                missing.append(f"table:{table_name}")
 
     try:
         found_routines = set()
@@ -347,9 +361,19 @@ def _check_required_objects() -> list[str]:
     except Exception as exc:
         raise RuntimeError(f"Failed while checking required functions: {exc}") from exc
 
-    for function_name in REQUIRED_FUNCTIONS:
-        if function_name.lower() not in found_routines:
-            missing.append(f"function:{function_name}")
+    if not found_routines:
+        logger.warning(
+            "information_schema.routines returned 0 rows for %s.%s; probing functions directly",
+            settings.catalog,
+            settings.schema,
+        )
+        for function_name in REQUIRED_FUNCTIONS:
+            if not _probe_function_exists(settings.catalog, settings.schema, function_name):
+                missing.append(f"function:{function_name}")
+    else:
+        for function_name in REQUIRED_FUNCTIONS:
+            if function_name.lower() not in found_routines:
+                missing.append(f"function:{function_name}")
 
     return missing
 
@@ -368,3 +392,23 @@ def _normalize_state(value: Any) -> str:
     if "." in text:
         text = text.split(".")[-1]
     return text.upper()
+
+
+def _probe_table_exists(catalog: str, schema: str, table_name: str) -> bool:
+    statement = f"SELECT 1 FROM {catalog}.{schema}.{table_name} LIMIT 1"
+    try:
+        execute_sql(statement, timeout_s=30)
+        return True
+    except Exception as exc:
+        logger.warning("Table probe failed for %s.%s.%s: %s", catalog, schema, table_name, exc)
+        return False
+
+
+def _probe_function_exists(catalog: str, schema: str, function_name: str) -> bool:
+    statement = f"DESCRIBE FUNCTION {catalog}.{schema}.{function_name}"
+    try:
+        execute_sql(statement, timeout_s=30)
+        return True
+    except Exception as exc:
+        logger.warning("Function probe failed for %s.%s.%s: %s", catalog, schema, function_name, exc)
+        return False
