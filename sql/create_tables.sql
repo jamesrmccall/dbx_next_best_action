@@ -1,11 +1,5 @@
--- Run in Databricks SQL
--- Optionally set catalog/schema before running:
---   USE CATALOG main;
---   CREATE SCHEMA IF NOT EXISTS nba_demo;
---   USE SCHEMA nba_demo;
-
-CREATE SCHEMA IF NOT EXISTS nba_demo;
-USE SCHEMA nba_demo;
+-- Run in Databricks SQL after setting catalog/schema in the notebook or session.
+-- This file intentionally does not hardcode catalog/schema.
 
 CREATE TABLE IF NOT EXISTS hcp_profile (
   hcp_id STRING,
