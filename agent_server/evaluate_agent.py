@@ -1,0 +1,22 @@
+import mlflow
+
+from agents.config import EXPERIMENT_NAME
+from agents.mlflow_wrappers import UnifiedResponsesAgent
+
+
+def main() -> None:
+    mlflow.set_experiment(EXPERIMENT_NAME)
+    agent = UnifiedResponsesAgent()
+    sample_inputs = [
+        {"hcp_id": "HCP-00001", "mode": "nba"},
+        {"hcp_id": "HCP-00001", "mode": "email", "action_hint": "Email"},
+    ]
+
+    for item in sample_inputs:
+        with mlflow.start_run(run_name=f"eval_{item['mode']}"):
+            output = agent.predict(None, item)
+            mlflow.log_dict(output, "output.json")
+
+
+if __name__ == "__main__":
+    main()

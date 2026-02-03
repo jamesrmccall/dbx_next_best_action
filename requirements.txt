@@ -1,0 +1,6 @@
+openai-agents
+mlflow>=2.13.0
+fastapi
+uvicorn
+databricks-sdk>=0.30.0
+databricks-openai

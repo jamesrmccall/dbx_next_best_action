@@ -1,0 +1,35 @@
+bundle:
+  name: nba_next_best_action
+
+variables:
+  catalog:
+    default: main
+  schema:
+    default: nba_demo
+  warehouse_id:
+    default: ""
+  model:
+    default: databricks-gpt-5-2
+  existing_cluster_id:
+    default: ""
+
+# Adjust target/workspace settings as needed.
+targets:
+  dev:
+    mode: development
+
+resources:
+  jobs:
+    setup_nba_data:
+      name: nba-setup-data
+      tasks:
+        - task_key: setup
+          notebook_task:
+            notebook_path: notebooks/setup_data.py
+          existing_cluster_id: "${var.existing_cluster_id}"
+
+  # Databricks Apps (lightweight) - fill in app config as needed.
+  apps:
+    nba_cockpit:
+      name: nba-cockpit
+      path: .

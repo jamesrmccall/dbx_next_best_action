@@ -1,0 +1,7 @@
+{
+  "brands": ["FocusBrand", "CompetitorA", "CompetitorB", "CompetitorC"],
+  "specialties": ["Cardiology", "Endocrinology", "Primary Care"],
+  "states": ["CA", "NY", "TX", "FL", "IL", "PA", "MA", "NC", "GA", "WA"],
+  "cities": ["Los Angeles", "New York", "Houston", "Miami", "Chicago", "Philadelphia", "Boston", "Charlotte", "Atlanta", "Seattle"],
+  "institutions": ["City Medical Center", "Regional Health", "Lakeside Clinic", "Northview Hospital", "Metro Health"]
+}

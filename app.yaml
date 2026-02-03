@@ -1,0 +1,17 @@
+name: nba-cockpit
+command:
+  - python
+  - -m
+  - uvicorn
+  - agent_server.app:app
+  - --host
+  - 0.0.0.0
+  - --port
+  - "8000"
+env:
+  - name: NBA_MODEL
+    value: databricks-gpt-5-2
+  - name: NBA_CATALOG
+    value: main
+  - name: NBA_SCHEMA
+    value: nba_demo
