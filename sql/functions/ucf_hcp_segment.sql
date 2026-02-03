@@ -19,9 +19,10 @@ RETURN (
   ),
   rx_trend AS (
     SELECT
-      sum(CASE WHEN month = add_months((SELECT max_month FROM max_month), -2) THEN trx_count ELSE 0 END) AS trx_m3,
-      sum(CASE WHEN month = (SELECT max_month FROM max_month) THEN trx_count ELSE 0 END) AS trx_m1
-    FROM rx_window
+      sum(CASE WHEN r.month = add_months(m.max_month, -2) THEN r.trx_count ELSE 0 END) AS trx_m3,
+      sum(CASE WHEN r.month = m.max_month THEN r.trx_count ELSE 0 END) AS trx_m1
+    FROM rx_window r
+    CROSS JOIN max_month m
   )
   SELECT to_json(named_struct(
     'hcp_id', p_hcp_id,

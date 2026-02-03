@@ -21,32 +21,35 @@ RETURN (
   ),
   rx_trend AS (
     SELECT
-      sum(CASE WHEN month = add_months((SELECT max_month FROM max_month), -2) THEN trx_count ELSE 0 END) AS trx_m3,
-      sum(CASE WHEN month = (SELECT max_month FROM max_month) THEN trx_count ELSE 0 END) AS trx_m1
-    FROM rx_window
+      sum(CASE WHEN r.month = add_months(m.max_month, -2) THEN r.trx_count ELSE 0 END) AS trx_m3,
+      sum(CASE WHEN r.month = m.max_month THEN r.trx_count ELSE 0 END) AS trx_m1
+    FROM rx_window r
+    CROSS JOIN max_month m
   ),
   interaction_summary AS (
     SELECT
-      sum(emails_sent) AS emails_last_3m,
-      sum(calls_made) AS calls_last_3m,
-      sum(visits) AS visits_last_3m,
-      sum(info_requests) AS info_requests_last_3m,
-      max(last_interaction_sentiment) AS last_sentiment
-    FROM hcp_monthly_interactions
-    WHERE hcp_id = p_hcp_id
-      AND month BETWEEN add_months((SELECT max_month FROM max_month), -2)
-      AND (SELECT max_month FROM max_month)
+      sum(i.emails_sent) AS emails_last_3m,
+      sum(i.calls_made) AS calls_last_3m,
+      sum(i.visits) AS visits_last_3m,
+      sum(i.info_requests) AS info_requests_last_3m,
+      max(i.last_interaction_sentiment) AS last_sentiment
+    FROM hcp_monthly_interactions i
+    CROSS JOIN max_month m
+    WHERE i.hcp_id = p_hcp_id
+      AND i.month BETWEEN add_months(m.max_month, -2)
+      AND m.max_month
   ),
   intent_summary AS (
     SELECT
-      sum(site_visits) AS site_visits_last_3m,
-      sum(content_downloads) AS content_downloads_last_3m,
-      sum(webinar_signups) AS webinar_signups_last_3m,
-      sum(form_fills) AS form_fills_last_3m
-    FROM hcp_intent_signals
-    WHERE hcp_id = p_hcp_id
-      AND month BETWEEN add_months((SELECT max_month FROM max_month), -2)
-      AND (SELECT max_month FROM max_month)
+      sum(s.site_visits) AS site_visits_last_3m,
+      sum(s.content_downloads) AS content_downloads_last_3m,
+      sum(s.webinar_signups) AS webinar_signups_last_3m,
+      sum(s.form_fills) AS form_fills_last_3m
+    FROM hcp_intent_signals s
+    CROSS JOIN max_month m
+    WHERE s.hcp_id = p_hcp_id
+      AND s.month BETWEEN add_months(m.max_month, -2)
+      AND m.max_month
   )
   SELECT to_json(named_struct(
     'hcp_id', p_hcp_id,
