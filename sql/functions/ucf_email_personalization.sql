@@ -1,16 +1,17 @@
 CREATE OR REPLACE FUNCTION ucf_email_personalization(p_hcp_id STRING)
 RETURNS STRING
 RETURN (
-  WITH max_month AS (
-    SELECT max(month) AS max_month
-    FROM hcp_monthly_rx
-    WHERE hcp_id = p_hcp_id
+  WITH rx_base AS (
+    SELECT
+      r.*,
+      max(r.month) OVER (PARTITION BY r.hcp_id) AS max_month
+    FROM hcp_monthly_rx r
+    WHERE r.hcp_id = p_hcp_id
   ),
   rx_window AS (
-    SELECT r.*
-    FROM hcp_monthly_rx r
-    JOIN max_month m ON r.month BETWEEN add_months(m.max_month, -2) AND m.max_month
-    WHERE r.hcp_id = p_hcp_id
+    SELECT *
+    FROM rx_base
+    WHERE month BETWEEN add_months(max_month, -2) AND max_month
   ),
   top_brand AS (
     SELECT brand, sum(trx_count) AS trx
