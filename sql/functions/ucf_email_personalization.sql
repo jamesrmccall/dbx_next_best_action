@@ -1,50 +1,19 @@
 CREATE OR REPLACE FUNCTION ucf_email_personalization(p_hcp_id STRING)
 RETURNS STRING
 RETURN (
-  WITH rx_base AS (
-    SELECT
-      r.*,
-      max(r.month) OVER (PARTITION BY r.hcp_id) AS max_month
-    FROM hcp_monthly_rx r
-    WHERE r.hcp_id = p_hcp_id
-  ),
-  rx_window AS (
-    SELECT *
-    FROM rx_base
-    WHERE month BETWEEN add_months(max_month, -2) AND max_month
-  ),
-  top_brand AS (
-    SELECT brand, sum(trx_count) AS trx
-    FROM rx_window
-    GROUP BY brand
-    ORDER BY trx DESC
-    LIMIT 1
-  ),
-  last_event AS (
-    SELECT event_name, event_type, event_date
-    FROM hcp_events
-    WHERE hcp_id = p_hcp_id
-    ORDER BY event_date DESC
-    LIMIT 1
-  ),
-  profile AS (
-    SELECT first_name, last_name, specialty, institution, city, state
-    FROM hcp_profile
-    WHERE hcp_id = p_hcp_id
-  )
   SELECT to_json(named_struct(
-    'hcp_id', p_hcp_id,
-    'first_name', profile.first_name,
-    'last_name', profile.last_name,
-    'specialty', profile.specialty,
-    'institution', profile.institution,
-    'location', concat(profile.city, ', ', profile.state),
-    'top_brand', top_brand.brand,
-    'last_event', last_event.event_name,
-    'last_event_type', last_event.event_type,
-    'last_event_date', cast(last_event.event_date as string)
+    'hcp_id', hcp_id,
+    'first_name', first_name,
+    'last_name', last_name,
+    'specialty', specialty,
+    'institution', institution,
+    'location', location,
+    'top_brand', top_brand,
+    'last_event', last_event,
+    'last_event_type', last_event_type,
+    'last_event_date', last_event_date
   ))
-  FROM profile
-  LEFT JOIN top_brand ON true
-  LEFT JOIN last_event ON true
+  FROM hcp_email_personalization_gold
+  WHERE hcp_id = p_hcp_id
+  LIMIT 1
 );

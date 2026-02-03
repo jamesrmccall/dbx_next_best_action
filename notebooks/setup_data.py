@@ -49,15 +49,6 @@ for statement in [s.strip() for s in ddl.split(";") if s.strip()]:
 
 # COMMAND ----------
 
-# Create/replace functions
-functions_dir = repo_root / "sql" / "functions"
-for path in sorted(functions_dir.glob("*.sql")):
-    with open(path, "r", encoding="utf-8") as f:
-        func_sql = f.read()
-    spark.sql(func_sql)
-
-# COMMAND ----------
-
 # Generate synthetic data
 os.environ.setdefault("NBA_CATALOG", "main")
 os.environ.setdefault("NBA_SCHEMA", "nba_demo")
@@ -69,3 +60,23 @@ sys.path.append(str(repo_root))
 from data.generate_synth_data import main as generate
 
 generate()
+
+# COMMAND ----------
+
+# Build gold tables
+gold_sql_path = repo_root / "sql" / "create_gold_tables.sql"
+with open(gold_sql_path, "r", encoding="utf-8") as f:
+    gold_lines = [line for line in f if not line.lstrip().startswith("--")]
+
+gold_sql = "".join(gold_lines)
+for statement in [s.strip() for s in gold_sql.split(";") if s.strip()]:
+    spark.sql(statement)
+
+# COMMAND ----------
+
+# Create/replace functions
+functions_dir = repo_root / "sql" / "functions"
+for path in sorted(functions_dir.glob("*.sql")):
+    with open(path, "r", encoding="utf-8") as f:
+        func_sql = f.read()
+    spark.sql(func_sql)

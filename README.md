@@ -7,6 +7,7 @@ Databricks' agent framework, MLflow tracing, and a lightweight Databricks App (R
 ## What's Included
 
 - Unity Catalog tables with synthetic 2025 HCP data
+- Gold aggregate tables (precomputed signals, segment, and NBA)
 - Unity Catalog SQL functions that return JSON for agent tools
 - One unified agent used for NBA + email modes (OpenAI Agents SDK)
 - MLflow `ResponsesAgent` wrapping for tracing (mode-driven prompts)
