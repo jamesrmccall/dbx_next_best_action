@@ -177,6 +177,7 @@ def contacts(rep_id: Optional[str] = None):
         )
     try:
         rows = fetch_contacts(rep_id or DEFAULT_REP_ID)
+        print(f"/api/contacts rep_id={rep_id or DEFAULT_REP_ID} rows={len(rows)}")
         return rows
     except Exception as exc:
         return _error_response(
@@ -200,6 +201,7 @@ def reps():
         )
     try:
         rows = fetch_sales_reps()
+        print(f"/api/reps rows={len(rows)}")
         return rows
     except Exception as exc:
         return _error_response(

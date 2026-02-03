@@ -115,10 +115,106 @@ def execute_sql(statement: str, *, timeout_s: int = 60) -> Dict[str, Any]:
 
 
 def _rows_as_dicts(result: Dict[str, Any]) -> list[Dict[str, Any]]:
-    schema = result.get("result", {}).get("schema", [])
-    columns = [col.get("name") for col in schema]
-    rows = result.get("result", {}).get("data_array", [])
-    return [dict(zip(columns, row)) for row in rows]
+    columns = _extract_columns(result)
+    rows = _extract_rows(result)
+    if not rows:
+        return []
+
+    first_row = rows[0]
+    if isinstance(first_row, dict):
+        return [dict(row) for row in rows if isinstance(row, dict)]
+
+    mapped_rows: list[Dict[str, Any]] = []
+    for row in rows:
+        if not isinstance(row, list):
+            continue
+        if columns:
+            mapped_rows.append(dict(zip(columns, row)))
+        else:
+            mapped_rows.append({f"col_{idx}": value for idx, value in enumerate(row)})
+
+    if mapped_rows and not columns:
+        logger.warning(
+            "SQL result had rows but no schema columns; using col_N fallback keys. "
+            "Manifest keys=%s result keys=%s",
+            list((result.get("manifest") or {}).keys()),
+            list((result.get("result") or {}).keys()),
+        )
+    return mapped_rows
+
+
+def _extract_rows(result: Dict[str, Any]) -> list[Any]:
+    result_section = result.get("result") or {}
+    rows = result_section.get("data_array")
+    if isinstance(rows, list):
+        return rows
+
+    typed_rows = result_section.get("data_typed_array")
+    if isinstance(typed_rows, list):
+        normalized: list[list[Any]] = []
+        for typed_row in typed_rows:
+            if isinstance(typed_row, list):
+                normalized_row = []
+                for value in typed_row:
+                    if isinstance(value, dict) and "str" in value:
+                        normalized_row.append(value.get("str"))
+                    elif isinstance(value, dict) and "value" in value:
+                        normalized_row.append(value.get("value"))
+                    else:
+                        normalized_row.append(value)
+                normalized.append(normalized_row)
+        return normalized
+    return []
+
+
+def _extract_columns(result: Dict[str, Any]) -> list[str]:
+    result_section = result.get("result") or {}
+    schema = result_section.get("schema")
+
+    if isinstance(schema, list):
+        columns = []
+        for column in schema:
+            if not isinstance(column, dict):
+                continue
+            name = column.get("name") or column.get("column_name") or column.get("field")
+            if name is not None:
+                columns.append(str(name))
+        if columns:
+            return columns
+
+    if isinstance(schema, dict):
+        schema_columns = schema.get("columns") or schema.get("fields") or []
+        columns = []
+        for column in schema_columns:
+            if not isinstance(column, dict):
+                continue
+            name = (
+                column.get("name")
+                or column.get("column_name")
+                or column.get("fieldName")
+                or column.get("field")
+            )
+            if name is not None:
+                columns.append(str(name))
+        if columns:
+            return columns
+
+    manifest = result.get("manifest") or {}
+    manifest_schema = manifest.get("schema") or {}
+    manifest_columns = manifest_schema.get("columns") or []
+    columns = []
+    for column in manifest_columns:
+        if not isinstance(column, dict):
+            continue
+        name = (
+            column.get("name")
+            or column.get("column_name")
+            or column.get("fieldName")
+            or column.get("field")
+        )
+        if name is not None:
+            columns.append(str(name))
+    return columns
 
 
 def _value_case_insensitive(row: Dict[str, Any], key: str) -> Any:
