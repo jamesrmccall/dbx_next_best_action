@@ -121,6 +121,20 @@ def _rows_as_dicts(result: Dict[str, Any]) -> list[Dict[str, Any]]:
     return [dict(zip(columns, row)) for row in rows]
 
 
+def _value_case_insensitive(row: Dict[str, Any], key: str) -> Any:
+    target = key.lower()
+    for row_key, value in row.items():
+        if str(row_key).lower() == target:
+            return value
+    return None
+
+
+def _first_value(row: Dict[str, Any]) -> Any:
+    if not row:
+        return None
+    return next(iter(row.values()))
+
+
 def _escape_single_quotes(value: str) -> str:
     return value.replace("'", "''")
 
@@ -190,7 +204,27 @@ def fetch_contacts(rep_id: str, limit: int = 200) -> list[Dict[str, Any]]:
     WHERE sp.rep_id = '{safe_rep_id}'
     LIMIT {int(limit)}
     """
-    return _rows_as_dicts(execute_sql(statement))
+    rows = _rows_as_dicts(execute_sql(statement))
+    contacts: list[Dict[str, Any]] = []
+    for row in rows:
+        hcp_id = _value_case_insensitive(row, "hcp_id")
+        if hcp_id is None:
+            continue
+        contact = {
+            "hcp_id": str(hcp_id),
+            "name": _value_case_insensitive(row, "name") or "",
+            "specialty": _value_case_insensitive(row, "specialty") or "",
+            "institution": _value_case_insensitive(row, "institution") or "",
+            "lastInteraction": (
+                _value_case_insensitive(row, "lastInteraction")
+                or _value_case_insensitive(row, "last_interaction")
+                or "neutral"
+            ),
+            "segment": _value_case_insensitive(row, "segment") or "Unknown",
+        }
+        contacts.append(contact)
+    logger.info("Fetched contacts for rep_id=%s count=%s", rep_id, len(contacts))
+    return contacts
 
 
 def fetch_sales_reps(limit: int = 250) -> list[Dict[str, Any]]:
@@ -202,7 +236,20 @@ def fetch_sales_reps(limit: int = 250) -> list[Dict[str, Any]]:
     ORDER BY rep_id
     LIMIT {int(limit)}
     """
-    return _rows_as_dicts(execute_sql(statement))
+    rows = _rows_as_dicts(execute_sql(statement))
+    reps: list[Dict[str, Any]] = []
+    for row in rows:
+        rep_id = _value_case_insensitive(row, "rep_id")
+        if rep_id is None:
+            continue
+        reps.append(
+            {
+                "rep_id": str(rep_id),
+                "rep_name": _value_case_insensitive(row, "rep_name") or "",
+            }
+        )
+    logger.info("Fetched sales reps count=%s", len(reps))
+    return reps
 
 
 def check_health(*, force_refresh: bool = False, ttl_seconds: int = 30) -> Dict[str, Any]:
@@ -232,7 +279,7 @@ def check_health(*, force_refresh: bool = False, ttl_seconds: int = 30) -> Dict[
             logger.exception("Health SQL checks failed: %s", object_check_error)
 
     model_ok = SERVING_BINDING_LABEL not in missing_config
-    tables_ok = sql_ok and not missing_objects
+    tables_ok = sql_ok and not missing_objects and not object_check_error
 
     details: Dict[str, Any] = {}
     if missing_objects:
@@ -275,9 +322,13 @@ def _check_required_objects() -> list[str]:
     """
 
     try:
-        found_tables = {
-            row["object_name"] for row in _rows_as_dicts(execute_sql(table_statement, timeout_s=30))
-        }
+        found_tables = set()
+        for row in _rows_as_dicts(execute_sql(table_statement, timeout_s=30)):
+            value = _value_case_insensitive(row, "object_name")
+            if value is None:
+                value = _first_value(row)
+            if value is not None:
+                found_tables.add(str(value).lower())
     except Exception as exc:
         raise RuntimeError(f"Failed while checking required tables: {exc}") from exc
 
@@ -286,9 +337,13 @@ def _check_required_objects() -> list[str]:
             missing.append(f"table:{table_name}")
 
     try:
-        found_routines = {
-            row["object_name"] for row in _rows_as_dicts(execute_sql(routine_statement, timeout_s=30))
-        }
+        found_routines = set()
+        for row in _rows_as_dicts(execute_sql(routine_statement, timeout_s=30)):
+            value = _value_case_insensitive(row, "object_name")
+            if value is None:
+                value = _first_value(row)
+            if value is not None:
+                found_routines.add(str(value).lower())
     except Exception as exc:
         raise RuntimeError(f"Failed while checking required functions: {exc}") from exc
 

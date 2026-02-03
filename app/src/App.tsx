@@ -98,7 +98,7 @@ export default function App() {
   }, [ready, selectedRepId]);
 
   useEffect(() => {
-    if (!selected || !ready) return;
+    if (!selected || !selected.hcp_id || !ready) return;
     setLoadingSignals(true);
     fetchSignals(selected.hcp_id)
       .then((data) => setSignals(data))
