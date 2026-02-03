@@ -69,7 +69,9 @@ with open(gold_sql_path, "r", encoding="utf-8") as f:
     gold_lines = [line for line in f if not line.lstrip().startswith("--")]
 
 gold_sql = "\n".join(gold_lines)
-for statement in [s.strip() for s in gold_sql.split(";") if s.strip()]:
+for idx, statement in enumerate([s.strip() for s in gold_sql.split(";") if s.strip()], start=1):
+    print(f"Running gold SQL statement {idx}:")
+    print(statement)
     spark.sql(statement)
 
 # COMMAND ----------
