@@ -24,6 +24,23 @@ export type EmailResponse = {
   raw?: string;
 };
 
+export type SignalsResponse = {
+  hcp_id?: string;
+  trx_last_3m?: number;
+  nrx_last_3m?: number;
+  avg_share_last_3m?: number;
+  trx_growth_pct?: number;
+  emails_last_3m?: number;
+  calls_last_3m?: number;
+  visits_last_3m?: number;
+  info_requests_last_3m?: number;
+  last_sentiment?: string;
+  site_visits_last_3m?: number;
+  content_downloads_last_3m?: number;
+  webinar_signups_last_3m?: number;
+  form_fills_last_3m?: number;
+};
+
 const mockContacts: Hcp[] = Array.from({ length: 12 }).map((_, i) => ({
   hcp_id: `HCP-${String(i + 1).padStart(5, "0")}`,
   name: `Dr. Demo ${i + 1}`,
@@ -62,6 +79,14 @@ export async function fetchEmail(hcpId: string, actionHint?: string): Promise<Em
   const res = await fetch(url.toString());
   if (!res.ok) {
     throw new Error("Email API failed");
+  }
+  return await res.json();
+}
+
+export async function fetchSignals(hcpId: string): Promise<SignalsResponse> {
+  const res = await fetch(`/api/signals?hcp_id=${encodeURIComponent(hcpId)}`);
+  if (!res.ok) {
+    throw new Error("Signals API failed");
   }
   return await res.json();
 }
