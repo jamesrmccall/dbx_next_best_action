@@ -1,16 +1,17 @@
 CREATE OR REPLACE FUNCTION ucf_hcp_signals(p_hcp_id STRING)
 RETURNS STRING
 RETURN (
-  WITH max_month AS (
-    SELECT max(month) AS max_month
-    FROM hcp_monthly_rx
-    WHERE hcp_id = p_hcp_id
+  WITH rx_base AS (
+    SELECT
+      r.*,
+      max(r.month) OVER (PARTITION BY r.hcp_id) AS max_month
+    FROM hcp_monthly_rx r
+    WHERE r.hcp_id = p_hcp_id
   ),
   rx_window AS (
-    SELECT r.*
-    FROM hcp_monthly_rx r
-    JOIN max_month m ON r.month BETWEEN add_months(m.max_month, -2) AND m.max_month
-    WHERE r.hcp_id = p_hcp_id
+    SELECT *
+    FROM rx_base
+    WHERE month BETWEEN add_months(max_month, -2) AND max_month
   ),
   rx_summary AS (
     SELECT
@@ -21,35 +22,50 @@ RETURN (
   ),
   rx_trend AS (
     SELECT
-      sum(CASE WHEN r.month = add_months(m.max_month, -2) THEN r.trx_count ELSE 0 END) AS trx_m3,
-      sum(CASE WHEN r.month = m.max_month THEN r.trx_count ELSE 0 END) AS trx_m1
-    FROM rx_window r
-    CROSS JOIN max_month m
+      sum(CASE WHEN month = add_months(max_month, -2) THEN trx_count ELSE 0 END) AS trx_m3,
+      sum(CASE WHEN month = max_month THEN trx_count ELSE 0 END) AS trx_m1
+    FROM rx_window
+  ),
+  interaction_base AS (
+    SELECT
+      i.*,
+      max(i.month) OVER (PARTITION BY i.hcp_id) AS max_month
+    FROM hcp_monthly_interactions i
+    WHERE i.hcp_id = p_hcp_id
+  ),
+  interaction_window AS (
+    SELECT *
+    FROM interaction_base
+    WHERE month BETWEEN add_months(max_month, -2) AND max_month
   ),
   interaction_summary AS (
     SELECT
-      sum(i.emails_sent) AS emails_last_3m,
-      sum(i.calls_made) AS calls_last_3m,
-      sum(i.visits) AS visits_last_3m,
-      sum(i.info_requests) AS info_requests_last_3m,
-      max(i.last_interaction_sentiment) AS last_sentiment
-    FROM hcp_monthly_interactions i
-    CROSS JOIN max_month m
-    WHERE i.hcp_id = p_hcp_id
-      AND i.month BETWEEN add_months(m.max_month, -2)
-      AND m.max_month
+      sum(emails_sent) AS emails_last_3m,
+      sum(calls_made) AS calls_last_3m,
+      sum(visits) AS visits_last_3m,
+      sum(info_requests) AS info_requests_last_3m,
+      max(last_interaction_sentiment) AS last_sentiment
+    FROM interaction_window
+  ),
+  intent_base AS (
+    SELECT
+      s.*,
+      max(s.month) OVER (PARTITION BY s.hcp_id) AS max_month
+    FROM hcp_intent_signals s
+    WHERE s.hcp_id = p_hcp_id
+  ),
+  intent_window AS (
+    SELECT *
+    FROM intent_base
+    WHERE month BETWEEN add_months(max_month, -2) AND max_month
   ),
   intent_summary AS (
     SELECT
-      sum(s.site_visits) AS site_visits_last_3m,
-      sum(s.content_downloads) AS content_downloads_last_3m,
-      sum(s.webinar_signups) AS webinar_signups_last_3m,
-      sum(s.form_fills) AS form_fills_last_3m
-    FROM hcp_intent_signals s
-    CROSS JOIN max_month m
-    WHERE s.hcp_id = p_hcp_id
-      AND s.month BETWEEN add_months(m.max_month, -2)
-      AND m.max_month
+      sum(site_visits) AS site_visits_last_3m,
+      sum(content_downloads) AS content_downloads_last_3m,
+      sum(webinar_signups) AS webinar_signups_last_3m,
+      sum(form_fills) AS form_fills_last_3m
+    FROM intent_window
   )
   SELECT to_json(named_struct(
     'hcp_id', p_hcp_id,

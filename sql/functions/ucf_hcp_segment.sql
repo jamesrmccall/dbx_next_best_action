@@ -1,16 +1,17 @@
 CREATE OR REPLACE FUNCTION ucf_hcp_segment(p_hcp_id STRING)
 RETURNS STRING
 RETURN (
-  WITH max_month AS (
-    SELECT max(month) AS max_month
-    FROM hcp_monthly_rx
-    WHERE hcp_id = p_hcp_id
+  WITH rx_base AS (
+    SELECT
+      r.*,
+      max(r.month) OVER (PARTITION BY r.hcp_id) AS max_month
+    FROM hcp_monthly_rx r
+    WHERE r.hcp_id = p_hcp_id
   ),
   rx_window AS (
-    SELECT r.*
-    FROM hcp_monthly_rx r
-    JOIN max_month m ON r.month BETWEEN add_months(m.max_month, -2) AND m.max_month
-    WHERE r.hcp_id = p_hcp_id
+    SELECT *
+    FROM rx_base
+    WHERE month BETWEEN add_months(max_month, -2) AND max_month
   ),
   rx_summary AS (
     SELECT
@@ -19,10 +20,9 @@ RETURN (
   ),
   rx_trend AS (
     SELECT
-      sum(CASE WHEN r.month = add_months(m.max_month, -2) THEN r.trx_count ELSE 0 END) AS trx_m3,
-      sum(CASE WHEN r.month = m.max_month THEN r.trx_count ELSE 0 END) AS trx_m1
-    FROM rx_window r
-    CROSS JOIN max_month m
+      sum(CASE WHEN month = add_months(max_month, -2) THEN trx_count ELSE 0 END) AS trx_m3,
+      sum(CASE WHEN month = max_month THEN trx_count ELSE 0 END) AS trx_m1
+    FROM rx_window
   )
   SELECT to_json(named_struct(
     'hcp_id', p_hcp_id,
