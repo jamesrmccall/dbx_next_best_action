@@ -54,8 +54,8 @@ def _await_statement(
     while True:
         resp = client.statement_execution.get_statement(statement_id)
         if resp.status and resp.status.state:
-            last_state = resp.status.state
-        if resp.status and resp.status.state in {"SUCCEEDED", "FAILED", "CANCELED"}:
+            last_state = _normalize_state(resp.status.state)
+        if resp.status and _normalize_state(resp.status.state) in {"SUCCEEDED", "FAILED", "CANCELED"}:
             return resp.as_dict()
         if time.time() - start > timeout_s:
             message = (
@@ -101,7 +101,8 @@ def execute_sql(statement: str, *, timeout_s: int = 60) -> Dict[str, Any]:
         timeout_s=timeout_s,
         statement_preview=statement_preview,
     )
-    if result.get("status", {}).get("state") != "SUCCEEDED":
+    state = _normalize_state(result.get("status", {}).get("state"))
+    if state != "SUCCEEDED":
         status = result.get("status")
         message = (
             f"SQL failed (statement_id={resp.statement_id}, status={status}, statement='{statement_preview}')"
@@ -187,6 +188,18 @@ def fetch_contacts(rep_id: str, limit: int = 200) -> list[Dict[str, Any]]:
     ) i ON p.hcp_id = i.hcp_id
     LEFT JOIN {settings.catalog}.{settings.schema}.hcp_segment_gold seg ON p.hcp_id = seg.hcp_id
     WHERE sp.rep_id = '{safe_rep_id}'
+    LIMIT {int(limit)}
+    """
+    return _rows_as_dicts(execute_sql(statement))
+
+
+def fetch_sales_reps(limit: int = 250) -> list[Dict[str, Any]]:
+    settings = get_settings()
+    statement = f"""
+    SELECT rep_id, max(rep_name) AS rep_name
+    FROM {settings.catalog}.{settings.schema}.sales_rep_patch
+    GROUP BY rep_id
+    ORDER BY rep_id
     LIMIT {int(limit)}
     """
     return _rows_as_dicts(execute_sql(statement))
@@ -291,3 +304,12 @@ def _preview_sql(statement: str, limit: int = 220) -> str:
     if len(single_line) <= limit:
         return single_line
     return f"{single_line[:limit]}..."
+
+
+def _normalize_state(value: Any) -> str:
+    if value is None:
+        return "UNKNOWN"
+    text = str(value)
+    if "." in text:
+        text = text.split(".")[-1]
+    return text.upper()

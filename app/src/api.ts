@@ -7,6 +7,11 @@ export type Hcp = {
   segment: string;
 };
 
+export type SalesRep = {
+  rep_id: string;
+  rep_name?: string;
+};
+
 export type NbaResponse = {
   action?: string;
   confidence?: number;
@@ -103,8 +108,16 @@ export async function fetchHealth(): Promise<HealthStatus> {
   return requestJson<HealthStatus>("/api/health");
 }
 
-export async function fetchContacts(): Promise<Hcp[]> {
-  return requestJson<Hcp[]>("/api/contacts");
+export async function fetchSalesReps(): Promise<SalesRep[]> {
+  return requestJson<SalesRep[]>("/api/reps");
+}
+
+export async function fetchContacts(repId?: string): Promise<Hcp[]> {
+  const url = new URL("/api/contacts", window.location.origin);
+  if (repId) {
+    url.searchParams.set("rep_id", repId);
+  }
+  return requestJson<Hcp[]>(url.toString());
 }
 
 export async function fetchNba(hcpId: string): Promise<NbaResponse> {

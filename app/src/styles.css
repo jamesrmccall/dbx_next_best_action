@@ -129,6 +129,34 @@ h4 {
   gap: 0.8rem;
 }
 
+.rep-picker {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 0.25rem 0.55rem;
+}
+
+.rep-picker label {
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
+.rep-picker select {
+  border: none;
+  background: transparent;
+  font-size: 0.84rem;
+  color: var(--ink);
+  max-width: 220px;
+  font-family: inherit;
+}
+
+.rep-picker select:focus {
+  outline: none;
+}
+
 .avatar {
   width: 36px;
   height: 36px;

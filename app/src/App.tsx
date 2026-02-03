@@ -4,12 +4,14 @@ import {
   EmailResponse,
   fetchContacts,
   fetchHealth,
+  fetchSalesReps,
   fetchSignals,
   Hcp,
   HealthStatus,
   isHealthy,
   NbaResponse,
   RunEvent,
+  SalesRep,
   SignalsResponse,
   streamGeneration
 } from "./api";
@@ -22,6 +24,7 @@ const actionLabels: Record<string, string> = {
 };
 
 const filters = ["All Signals", "In-Person Event", "Offsite Intent", "Webinar", "Competitor"];
+const DEFAULT_REP_ID = "REP-001";
 
 function formatPct(value?: number) {
   if (value === undefined || value === null) return "-";
@@ -32,6 +35,8 @@ export default function App() {
   const [health, setHealth] = useState<HealthStatus | null>(null);
   const [healthLoading, setHealthLoading] = useState(true);
   const [contacts, setContacts] = useState<Hcp[]>([]);
+  const [salesReps, setSalesReps] = useState<SalesRep[]>([]);
+  const [selectedRepId, setSelectedRepId] = useState<string>(DEFAULT_REP_ID);
   const [selected, setSelected] = useState<Hcp | null>(null);
   const [nba, setNba] = useState<NbaResponse | null>(null);
   const [email, setEmail] = useState<EmailResponse | null>(null);
@@ -59,9 +64,10 @@ export default function App() {
         if (!isHealthy(healthStatus)) {
           return;
         }
-        const data = await fetchContacts();
-        setContacts(data);
-        setSelected(data[0] || null);
+        const reps = await fetchSalesReps();
+        setSalesReps(reps);
+        const preferredRep = reps.find((rep) => rep.rep_id === DEFAULT_REP_ID)?.rep_id;
+        setSelectedRepId(preferredRep || reps[0]?.rep_id || DEFAULT_REP_ID);
       } catch (err) {
         setError(errorMessage(err, "Unable to initialize cockpit"));
       } finally {
@@ -70,6 +76,26 @@ export default function App() {
     };
     void init();
   }, []);
+
+  useEffect(() => {
+    if (!ready || !selectedRepId) return;
+    setError(null);
+    fetchContacts(selectedRepId)
+      .then((data) => {
+        setContacts(data);
+        setSelected((prev) => {
+          if (!prev) return data[0] || null;
+          return data.find((hcp) => hcp.hcp_id === prev.hcp_id) || data[0] || null;
+        });
+        setNba(null);
+        setEmail(null);
+      })
+      .catch((err) => {
+        setContacts([]);
+        setSelected(null);
+        setError(errorMessage(err, "Unable to load contacts for the selected sales rep"));
+      });
+  }, [ready, selectedRepId]);
 
   useEffect(() => {
     if (!selected || !ready) return;
@@ -173,6 +199,25 @@ export default function App() {
             />
           </div>
           <div className="top-actions">
+            <div className="rep-picker">
+              <label htmlFor="rep-select">Rep</label>
+              <select
+                id="rep-select"
+                value={selectedRepId}
+                onChange={(event) => {
+                  setSelectedRepId(event.target.value);
+                  setSignals(null);
+                }}
+                disabled={!ready || salesReps.length === 0}
+              >
+                {salesReps.map((rep) => (
+                  <option key={rep.rep_id} value={rep.rep_id}>
+                    {rep.rep_name ? `${rep.rep_id} - ${rep.rep_name}` : rep.rep_id}
+                  </option>
+                ))}
+                {salesReps.length === 0 ? <option value={selectedRepId}>{selectedRepId}</option> : null}
+              </select>
+            </div>
             <button className="chip">Refresh in 4h</button>
             <div className="avatar">JR</div>
           </div>
@@ -219,25 +264,29 @@ export default function App() {
                 <span className="muted">{filteredContacts.length} remaining</span>
               </div>
               <div className="table">
-                {filteredContacts.map((hcp) => (
-                  <button
-                    key={hcp.hcp_id}
-                    className={`row ${selected?.hcp_id === hcp.hcp_id ? "active" : ""}`}
-                    onClick={() => {
-                      setSelected(hcp);
-                      setSignals(null);
-                    }}
-                  >
-                    <div>
-                      <strong>{hcp.name}</strong>
-                      <span>{hcp.specialty}</span>
-                    </div>
-                    <div className="row-meta">
-                      <span className="badge">{hcp.segment}</span>
-                      <span className="muted">{hcp.lastInteraction}</span>
-                    </div>
-                  </button>
-                ))}
+                {filteredContacts.length === 0 ? (
+                  <p className="muted">No contacts found for {selectedRepId}.</p>
+                ) : (
+                  filteredContacts.map((hcp) => (
+                    <button
+                      key={hcp.hcp_id}
+                      className={`row ${selected?.hcp_id === hcp.hcp_id ? "active" : ""}`}
+                      onClick={() => {
+                        setSelected(hcp);
+                        setSignals(null);
+                      }}
+                    >
+                      <div>
+                        <strong>{hcp.name}</strong>
+                        <span>{hcp.specialty}</span>
+                      </div>
+                      <div className="row-meta">
+                        <span className="badge">{hcp.segment}</span>
+                        <span className="muted">{hcp.lastInteraction}</span>
+                      </div>
+                    </button>
+                  ))
+                )}
               </div>
             </section>
 

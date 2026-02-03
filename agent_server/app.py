@@ -13,7 +13,13 @@ from pydantic import BaseModel
 from agent_server.agent import get_agent
 from nba_runtime.agent_core import generate_stream, run_agent
 from nba_runtime.schemas import GenerationMode
-from nba_runtime.sql_tools import check_health, fetch_contacts, ucf_hcp_segment, ucf_hcp_signals
+from nba_runtime.sql_tools import (
+    check_health,
+    fetch_contacts,
+    fetch_sales_reps,
+    ucf_hcp_segment,
+    ucf_hcp_signals,
+)
 from nba_runtime.streaming import sse_event
 
 app = FastAPI(title="NBA Agent App")
@@ -178,6 +184,29 @@ def contacts(rep_id: Optional[str] = None):
             error_code="contacts_query_failed",
             message="Failed to load contacts from Databricks SQL",
             details={"exception": str(exc), "rep_id": rep_id or DEFAULT_REP_ID},
+        )
+
+
+@app.get("/api/reps")
+def reps():
+    readiness = check_health()
+    readiness_error = _readiness_error(readiness, require_model=False)
+    if readiness_error:
+        return _error_response(
+            status_code=503,
+            error_code="runtime_not_ready",
+            message="Runtime readiness check failed",
+            details=readiness_error,
+        )
+    try:
+        rows = fetch_sales_reps()
+        return rows
+    except Exception as exc:
+        return _error_response(
+            status_code=502,
+            error_code="reps_query_failed",
+            message="Failed to load sales reps from Databricks SQL",
+            details={"exception": str(exc)},
         )
 
 
