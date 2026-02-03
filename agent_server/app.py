@@ -39,7 +39,10 @@ class GenerationRequest(BaseModel):
 def startup_log() -> None:
     health = check_health()
     status = "healthy" if _is_ready(health) else "degraded"
-    print(f"NBA app startup health: status={status}, missing_config={health.get('missing_config', [])}")
+    print(
+        "NBA app startup health: "
+        f"status={status}, missing_config={health.get('missing_config', [])}, details={health.get('details', {})}"
+    )
 
 
 @app.post("/invocations")
@@ -84,7 +87,13 @@ def invocations(request: ResponsesInvocation) -> Dict[str, Any]:
 
 @app.get("/api/health")
 def health() -> Dict[str, Any]:
-    return check_health(force_refresh=True)
+    status = check_health(force_refresh=True)
+    if not _is_ready(status):
+        print(
+            "Health check degraded: "
+            f"missing_config={status.get('missing_config', [])}, details={status.get('details', {})}"
+        )
+    return status
 
 
 @app.get("/api/nba")
@@ -272,6 +281,8 @@ def _readiness_error(health: Dict[str, Any], *, require_model: bool = True) -> D
 def _error_response(
     status_code: int, error_code: str, message: str, details: Dict[str, Any] | None = None
 ) -> JSONResponse:
+    if status_code >= 500:
+        print(f"API error: status={status_code}, code={error_code}, message={message}, details={details or {}}")
     return JSONResponse(
         status_code=status_code,
         content={"error_code": error_code, "message": message, "details": details or {}},

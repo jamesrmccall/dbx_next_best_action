@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 import time
 from typing import Any, Dict
@@ -25,6 +26,9 @@ REQUIRED_FUNCTIONS = [
 
 _HEALTH_CACHE: Dict[str, Any] | None = None
 _HEALTH_CACHE_TS = 0.0
+logger = logging.getLogger(__name__)
+WAREHOUSE_BINDING_LABEL = "DATABRICKS_WAREHOUSE_ID(sql-warehouse)"
+SERVING_BINDING_LABEL = "SERVING_ENDPOINT(serving-endpoint)"
 
 
 def _get_client() -> WorkspaceClient:
@@ -42,14 +46,24 @@ def _get_client() -> WorkspaceClient:
     return WorkspaceClient()
 
 
-def _await_statement(client: WorkspaceClient, statement_id: str, timeout_s: int = 60) -> Dict[str, Any]:
+def _await_statement(
+    client: WorkspaceClient, statement_id: str, timeout_s: int = 60, statement_preview: str = ""
+) -> Dict[str, Any]:
     start = time.time()
+    last_state = "PENDING"
     while True:
         resp = client.statement_execution.get_statement(statement_id)
+        if resp.status and resp.status.state:
+            last_state = resp.status.state
         if resp.status and resp.status.state in {"SUCCEEDED", "FAILED", "CANCELED"}:
             return resp.as_dict()
         if time.time() - start > timeout_s:
-            raise TimeoutError("Statement execution timed out")
+            message = (
+                f"Statement execution timed out after {timeout_s}s "
+                f"(statement_id={statement_id}, last_state={last_state}, statement='{statement_preview}')"
+            )
+            logger.error(message)
+            raise TimeoutError(message)
         time.sleep(1)
 
 
@@ -58,20 +72,44 @@ def execute_sql(statement: str, *, timeout_s: int = 60) -> Dict[str, Any]:
     if not settings.warehouse_id:
         raise ValueError(
             "DATABRICKS_WAREHOUSE_ID is required to execute SQL. "
-            "Bind app resource 'sql_warehouse' in Databricks App settings."
+            "Bind app resource 'sql-warehouse' in Databricks App settings."
         )
 
     client = _get_client()
-    resp = client.statement_execution.execute_statement(
-        warehouse_id=settings.warehouse_id,
-        statement=statement,
-        catalog=settings.catalog,
-        schema=settings.schema,
-    )
+    statement_preview = _preview_sql(statement)
+    started = time.time()
+    try:
+        resp = client.statement_execution.execute_statement(
+            warehouse_id=settings.warehouse_id,
+            statement=statement,
+            catalog=settings.catalog,
+            schema=settings.schema,
+        )
+    except Exception as exc:
+        logger.exception(
+            "Failed to submit SQL statement (warehouse=%s, catalog=%s, schema=%s, statement='%s')",
+            settings.warehouse_id,
+            settings.catalog,
+            settings.schema,
+            statement_preview,
+        )
+        raise
 
-    result = _await_statement(client, resp.statement_id, timeout_s=timeout_s)
+    result = _await_statement(
+        client,
+        resp.statement_id,
+        timeout_s=timeout_s,
+        statement_preview=statement_preview,
+    )
     if result.get("status", {}).get("state") != "SUCCEEDED":
-        raise RuntimeError(f"SQL failed: {result.get('status')}")
+        status = result.get("status")
+        message = (
+            f"SQL failed (statement_id={resp.statement_id}, status={status}, statement='{statement_preview}')"
+        )
+        logger.error(message)
+        raise RuntimeError(message)
+    elapsed_ms = int((time.time() - started) * 1000)
+    logger.info("SQL succeeded (statement_id=%s, elapsed_ms=%s)", resp.statement_id, elapsed_ms)
     return result
 
 
@@ -163,23 +201,24 @@ def check_health(*, force_refresh: bool = False, ttl_seconds: int = 30) -> Dict[
     settings = get_settings()
     missing_config: list[str] = []
     if not settings.warehouse_id:
-        missing_config.append("DATABRICKS_WAREHOUSE_ID(sql_warehouse)")
+        missing_config.append(WAREHOUSE_BINDING_LABEL)
     if not settings.serving_endpoint:
-        missing_config.append("SERVING_ENDPOINT(serving_endpoint)")
+        missing_config.append(SERVING_BINDING_LABEL)
 
     sql_ok = False
     missing_objects: list[str] = []
     object_check_error: str | None = None
 
-    if "DATABRICKS_WAREHOUSE_ID(sql_warehouse)" not in missing_config:
+    if WAREHOUSE_BINDING_LABEL not in missing_config:
         try:
-            execute_sql("SELECT 1 AS ok", timeout_s=20)
+            execute_sql("SELECT 1 AS ok", timeout_s=45)
             sql_ok = True
             missing_objects = _check_required_objects()
         except Exception as exc:  # pragma: no cover - depends on workspace runtime
             object_check_error = str(exc)
+            logger.exception("Health SQL checks failed: %s", object_check_error)
 
-    model_ok = "SERVING_ENDPOINT(serving_endpoint)" not in missing_config
+    model_ok = SERVING_BINDING_LABEL not in missing_config
     tables_ok = sql_ok and not missing_objects
 
     details: Dict[str, Any] = {}
@@ -189,8 +228,8 @@ def check_health(*, force_refresh: bool = False, ttl_seconds: int = 30) -> Dict[
         details["sql_error"] = object_check_error
 
     health = {
-        "warehouse_bound": "DATABRICKS_WAREHOUSE_ID(sql_warehouse)" not in missing_config,
-        "serving_endpoint_bound": "SERVING_ENDPOINT(serving_endpoint)" not in missing_config,
+        "warehouse_bound": WAREHOUSE_BINDING_LABEL not in missing_config,
+        "serving_endpoint_bound": SERVING_BINDING_LABEL not in missing_config,
         "sql_ok": sql_ok,
         "tables_ok": tables_ok,
         "model_ok": model_ok,
@@ -205,31 +244,50 @@ def check_health(*, force_refresh: bool = False, ttl_seconds: int = 30) -> Dict[
 def _check_required_objects() -> list[str]:
     settings = get_settings()
     missing: list[str] = []
+    table_names_sql = ", ".join([f"'{_escape_single_quotes(name.lower())}'" for name in REQUIRED_TABLES])
+    routine_names_sql = ", ".join([f"'{_escape_single_quotes(name.lower())}'" for name in REQUIRED_FUNCTIONS])
+
+    table_statement = f"""
+    SELECT lower(table_name) AS object_name
+    FROM {settings.catalog}.information_schema.tables
+    WHERE lower(table_schema) = lower('{_escape_single_quotes(settings.schema)}')
+      AND lower(table_name) IN ({table_names_sql})
+    """
+
+    routine_statement = f"""
+    SELECT lower(routine_name) AS object_name
+    FROM {settings.catalog}.information_schema.routines
+    WHERE lower(routine_schema) = lower('{_escape_single_quotes(settings.schema)}')
+      AND lower(routine_name) IN ({routine_names_sql})
+    """
+
+    try:
+        found_tables = {
+            row["object_name"] for row in _rows_as_dicts(execute_sql(table_statement, timeout_s=30))
+        }
+    except Exception as exc:
+        raise RuntimeError(f"Failed while checking required tables: {exc}") from exc
 
     for table_name in REQUIRED_TABLES:
-        escaped = _escape_single_quotes(table_name.lower())
-        statement = f"""
-        SELECT 1
-        FROM {settings.catalog}.information_schema.tables
-        WHERE lower(table_schema) = lower('{_escape_single_quotes(settings.schema)}')
-          AND lower(table_name) = '{escaped}'
-        LIMIT 1
-        """
-        rows = _rows_as_dicts(execute_sql(statement, timeout_s=20))
-        if not rows:
+        if table_name.lower() not in found_tables:
             missing.append(f"table:{table_name}")
 
+    try:
+        found_routines = {
+            row["object_name"] for row in _rows_as_dicts(execute_sql(routine_statement, timeout_s=30))
+        }
+    except Exception as exc:
+        raise RuntimeError(f"Failed while checking required functions: {exc}") from exc
+
     for function_name in REQUIRED_FUNCTIONS:
-        escaped = _escape_single_quotes(function_name.lower())
-        statement = f"""
-        SELECT 1
-        FROM {settings.catalog}.information_schema.routines
-        WHERE lower(routine_schema) = lower('{_escape_single_quotes(settings.schema)}')
-          AND lower(routine_name) = '{escaped}'
-        LIMIT 1
-        """
-        rows = _rows_as_dicts(execute_sql(statement, timeout_s=20))
-        if not rows:
+        if function_name.lower() not in found_routines:
             missing.append(f"function:{function_name}")
 
     return missing
+
+
+def _preview_sql(statement: str, limit: int = 220) -> str:
+    single_line = " ".join(statement.split())
+    if len(single_line) <= limit:
+        return single_line
+    return f"{single_line[:limit]}..."
