@@ -30,12 +30,20 @@ Bundle variables to set:
 ## End-to-End Deployment (Databricks)
 
 1. Create or pick a SQL Warehouse and note its `DATABRICKS_WAREHOUSE_ID`.
-2. Create a Databricks Asset Bundle target (or use `dev`) and set `var.existing_cluster_id`, `var.warehouse_id`, `var.catalog`, `var.schema`, and `var.model`.
-3. Deploy the bundle (creates the app and setup job).
-4. Run the `setup_nba_data` job to create tables, functions, and synthetic data.
-5. Create or update app secrets/vars for `DATABRICKS_HOST`, `DATABRICKS_TOKEN`, `DATABRICKS_WAREHOUSE_ID`, `NBA_CATALOG`, `NBA_SCHEMA`, and `NBA_MODEL`.
-6. Build the UI (optional). The app entrypoint will attempt to build the React UI if `app/dist` is missing.
-7. Start the Databricks App and open it in the browser.
+2. Install the Databricks CLI and authenticate to your workspace.
+3. A Databricks Asset Bundle (DAB) packages jobs, apps, and configs so you can deploy the stack as a unit.
+4. From the repo root, validate and deploy the bundle (you can use `dev` out of the box). Example:
+
+```bash
+databricks bundle validate
+databricks bundle deploy --target dev
+```
+
+5. Set bundle variables for the target: `var.existing_cluster_id`, `var.warehouse_id`, `var.catalog`, `var.schema`, and `var.model`.
+6. Run the `setup_nba_data` job to create tables, functions, and synthetic data.
+7. Create or update app secrets/vars for `DATABRICKS_HOST`, `DATABRICKS_TOKEN`, `DATABRICKS_WAREHOUSE_ID`, `NBA_CATALOG`, `NBA_SCHEMA`, and `NBA_MODEL`.
+8. Build the UI (optional). The app entrypoint will attempt to build the React UI if `app/dist` is missing.
+9. Start the Databricks App and open it in the browser.
 
 If you update the UI, redeploy the bundle or restart the app to pick up the latest build.
 
