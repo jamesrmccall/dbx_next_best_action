@@ -27,6 +27,18 @@ Bundle variables to set:
 - `var.schema`
 - `var.model`
 
+## End-to-End Deployment (Databricks)
+
+1. Create or pick a SQL Warehouse and note its `DATABRICKS_WAREHOUSE_ID`.
+2. Create a Databricks Asset Bundle target (or use `dev`) and set `var.existing_cluster_id`, `var.warehouse_id`, `var.catalog`, `var.schema`, and `var.model`.
+3. Deploy the bundle (creates the app and setup job).
+4. Run the `setup_nba_data` job to create tables, functions, and synthetic data.
+5. Create or update app secrets/vars for `DATABRICKS_HOST`, `DATABRICKS_TOKEN`, `DATABRICKS_WAREHOUSE_ID`, `NBA_CATALOG`, `NBA_SCHEMA`, and `NBA_MODEL`.
+6. Build the UI (optional). The app entrypoint will attempt to build the React UI if `app/dist` is missing.
+7. Start the Databricks App and open it in the browser.
+
+If you update the UI, redeploy the bundle or restart the app to pick up the latest build.
+
 ## Local Dev (optional)
 
 Run the agent API server:
@@ -47,6 +59,21 @@ npm run dev
 
 `app.yaml` provides a Databricks App entrypoint that runs `agent_server.app:app`.
 The server exposes `/invocations` for agent execution and `/api/*` for the UI.
+
+The entrypoint will build the React app (`npm install` + `npm run build`) if `app/dist` is missing.
+
+Example `/invocations` payload:
+
+```json
+{
+  "input": [
+    {
+      "role": "user",
+      "content": "{\\"hcp_id\\": \\"HCP-00001\\", \\"mode\\": \\"nba\\"}"
+    }
+  ]
+}
+```
 
 ## Configuration
 
