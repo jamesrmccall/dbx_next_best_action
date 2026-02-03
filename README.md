@@ -92,6 +92,15 @@ Databricks App runtime already injects `DATABRICKS_HOST`, `DATABRICKS_CLIENT_ID`
 
 The entrypoint will build the React app (`npm install` + `npm run build`) if `app/dist` is missing.
 
+Runtime readiness endpoint:
+
+- `GET /api/health` returns binding and data readiness checks (`warehouse_bound`, `sql_ok`, `tables_ok`, etc.).
+
+Streaming generation endpoint:
+
+- `POST /api/generate/stream` (SSE) accepts `{ "hcp_id": "HCP-00001", "mode": "nba|email", "action_hint": "optional" }`.
+- Event sequence includes `run_started`, tool-call events, `assistant_delta`, `final_output`, and terminal run events.
+
 Example `/invocations` payload:
 
 ```json

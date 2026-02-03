@@ -1,13 +1,17 @@
 import { useEffect, useMemo, useState } from "react";
+import GenerationPanel from "./components/GenerationPanel";
 import {
   EmailResponse,
   fetchContacts,
-  fetchEmail,
-  fetchNba,
+  fetchHealth,
   fetchSignals,
   Hcp,
+  HealthStatus,
+  isHealthy,
   NbaResponse,
-  SignalsResponse
+  RunEvent,
+  SignalsResponse,
+  streamGeneration
 } from "./api";
 
 const actionLabels: Record<string, string> = {
@@ -25,34 +29,59 @@ function formatPct(value?: number) {
 }
 
 export default function App() {
+  const [health, setHealth] = useState<HealthStatus | null>(null);
+  const [healthLoading, setHealthLoading] = useState(true);
   const [contacts, setContacts] = useState<Hcp[]>([]);
   const [selected, setSelected] = useState<Hcp | null>(null);
   const [nba, setNba] = useState<NbaResponse | null>(null);
   const [email, setEmail] = useState<EmailResponse | null>(null);
   const [signals, setSignals] = useState<SignalsResponse | null>(null);
-  const [loadingNba, setLoadingNba] = useState(false);
-  const [loadingEmail, setLoadingEmail] = useState(false);
   const [loadingSignals, setLoadingSignals] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
 
+  const [panelOpen, setPanelOpen] = useState(false);
+  const [panelMode, setPanelMode] = useState<"nba" | "email">("nba");
+  const [runStatus, setRunStatus] = useState<"idle" | "running" | "failed" | "completed">("idle");
+  const [runEvents, setRunEvents] = useState<RunEvent[]>([]);
+  const [assistantText, setAssistantText] = useState("");
+  const [runError, setRunError] = useState<string | null>(null);
+
+  const ready = isHealthy(health);
+
   useEffect(() => {
-    fetchContacts()
-      .then((data) => {
+    const init = async () => {
+      setHealthLoading(true);
+      setError(null);
+      try {
+        const healthStatus = await fetchHealth();
+        setHealth(healthStatus);
+        if (!isHealthy(healthStatus)) {
+          return;
+        }
+        const data = await fetchContacts();
         setContacts(data);
         setSelected(data[0] || null);
-      })
-      .catch(() => setError("Unable to load contacts"));
+      } catch (err) {
+        setError(errorMessage(err, "Unable to initialize cockpit"));
+      } finally {
+        setHealthLoading(false);
+      }
+    };
+    void init();
   }, []);
 
   useEffect(() => {
-    if (!selected) return;
+    if (!selected || !ready) return;
     setLoadingSignals(true);
     fetchSignals(selected.hcp_id)
       .then((data) => setSignals(data))
-      .catch(() => setSignals(null))
+      .catch((err) => {
+        setSignals(null);
+        setError(errorMessage(err, "Unable to load live signals"));
+      })
       .finally(() => setLoadingSignals(false));
-  }, [selected]);
+  }, [selected, ready]);
 
   const filteredContacts = useMemo(() => {
     if (!query) return contacts;
@@ -60,33 +89,62 @@ export default function App() {
     return contacts.filter((hcp) => hcp.name.toLowerCase().includes(q));
   }, [contacts, query]);
 
-  const handleNba = async () => {
-    if (!selected) return;
-    setLoadingNba(true);
+  const handleGenerate = async (mode: "nba" | "email") => {
+    if (!selected || !ready) return;
+
+    setPanelMode(mode);
+    setPanelOpen(true);
+    setRunStatus("running");
+    setRunEvents([]);
+    setAssistantText("");
+    setRunError(null);
     setError(null);
+
     try {
-      const response = await fetchNba(selected.hcp_id);
-      setNba(response);
-    } catch {
-      setError("NBA generation failed");
-    } finally {
-      setLoadingNba(false);
+      await streamGeneration(
+        {
+          hcp_id: selected.hcp_id,
+          mode,
+          action_hint: mode === "email" ? nba?.action : undefined
+        },
+        {
+          onEvent: (event) => {
+            if (event.event !== "assistant_delta") {
+              setRunEvents((prev) => [...prev, event]);
+            }
+
+            if (event.event === "assistant_delta") {
+              const delta = String(event.data.delta || "");
+              setAssistantText((prev) => prev + delta);
+            }
+
+            if (event.event === "final_output") {
+              const output = (event.data.output || {}) as Record<string, unknown>;
+              if (event.data.mode === "email") {
+                setEmail(output as EmailResponse);
+              } else {
+                setNba(output as NbaResponse);
+              }
+            }
+
+            if (event.event === "run_failed") {
+              setRunStatus("failed");
+              setRunError(String(event.data.message || "Generation failed"));
+            }
+
+            if (event.event === "run_completed") {
+              setRunStatus("completed");
+            }
+          }
+        }
+      );
+    } catch (err) {
+      setRunStatus("failed");
+      setRunError(errorMessage(err, "Generation request failed"));
     }
   };
 
-  const handleEmail = async () => {
-    if (!selected) return;
-    setLoadingEmail(true);
-    setError(null);
-    try {
-      const response = await fetchEmail(selected.hcp_id, nba?.action);
-      setEmail(response);
-    } catch {
-      setError("Email draft failed");
-    } finally {
-      setLoadingEmail(false);
-    }
-  };
+  const blockingMessage = !ready && health ? formatHealthMessage(health) : null;
 
   return (
     <div className="shell">
@@ -102,10 +160,6 @@ export default function App() {
           <button className="nav-item">Sequences</button>
           <button className="nav-item">Notes</button>
         </nav>
-        <div className="sidebar-footer">
-          <button className="nav-item">Settings</button>
-          <button className="nav-item">Log out</button>
-        </div>
       </aside>
 
       <div className="app">
@@ -123,6 +177,10 @@ export default function App() {
             <div className="avatar">JR</div>
           </div>
         </header>
+
+        {healthLoading ? <p className="muted">Checking app health...</p> : null}
+        {blockingMessage ? <div className="blocking-banner">{blockingMessage}</div> : null}
+        {error ? <p className="error">{error}</p> : null}
 
         <section className="hero">
           <div>
@@ -153,159 +211,196 @@ export default function App() {
           ))}
         </section>
 
-        <main className="grid">
-          <section className="panel">
-            <div className="panel-header">
-              <h2>Recommended contacts</h2>
-              <span className="muted">{filteredContacts.length} remaining</span>
-            </div>
-            <div className="table">
-              {filteredContacts.map((hcp) => (
-                <button
-                  key={hcp.hcp_id}
-                  className={`row ${selected?.hcp_id === hcp.hcp_id ? "active" : ""}`}
-                  onClick={() => {
-                    setSelected(hcp);
-                    setNba(null);
-                    setEmail(null);
-                  }}
-                >
-                  <div>
-                    <strong>{hcp.name}</strong>
-                    <span>{hcp.specialty}</span>
-                  </div>
-                  <div className="row-meta">
-                    <span className="badge">{hcp.segment}</span>
-                    <span className="muted">{hcp.lastInteraction}</span>
-                  </div>
-                </button>
-              ))}
-            </div>
-          </section>
-
-          <section className="panel detail">
-            <div className="detail-header">
-              <div>
-                <h2>HCP detail</h2>
-                <p className="muted">Live signals used by the agent</p>
+        <section className={`workspace ${panelOpen ? "with-panel" : ""}`}>
+          <main className="grid">
+            <section className="panel">
+              <div className="panel-header">
+                <h2>Recommended contacts</h2>
+                <span className="muted">{filteredContacts.length} remaining</span>
               </div>
-              <span className="status">Updated just now</span>
-            </div>
-
-            {selected ? (
-              <div className="detail-grid">
-                <div className="detail-card">
-                  <h3>{selected.name}</h3>
-                  <p>{selected.specialty}</p>
-                  <p>{selected.institution}</p>
-                  <p className="muted">{selected.hcp_id}</p>
-                </div>
-
-                <div className="detail-card signal">
-                  <h3>Signals summary</h3>
-                  {loadingSignals ? (
-                    <p className="muted">Loading signals...</p>
-                  ) : (
-                    <ul className="signal-list">
-                      <li>
-                        <span>Segment</span>
-                        <strong>{signals?.segment || selected.segment}</strong>
-                      </li>
-                      <li>
-                        <span>Rx volume (3m)</span>
-                        <strong>{signals?.trx_last_3m ?? "-"}</strong>
-                      </li>
-                      <li>
-                        <span>Nrx volume (3m)</span>
-                        <strong>{signals?.nrx_last_3m ?? "-"}</strong>
-                      </li>
-                      <li>
-                        <span>Share (3m avg)</span>
-                        <strong>{formatPct(signals?.avg_share_last_3m)}</strong>
-                      </li>
-                      <li>
-                        <span>Growth (3m)</span>
-                        <strong>{formatPct(signals?.trx_growth_pct)}</strong>
-                      </li>
-                    </ul>
-                  )}
-                </div>
-
-                <div className="detail-card timeline">
-                  <h3>Engagement + intent</h3>
-                  {loadingSignals ? (
-                    <p className="muted">Loading intent...</p>
-                  ) : (
-                    <div className="intent-grid">
-                      <div>
-                        <span>Emails sent</span>
-                        <strong>{signals?.emails_last_3m ?? "-"}</strong>
-                      </div>
-                      <div>
-                        <span>Calls made</span>
-                        <strong>{signals?.calls_last_3m ?? "-"}</strong>
-                      </div>
-                      <div>
-                        <span>Visits</span>
-                        <strong>{signals?.visits_last_3m ?? "-"}</strong>
-                      </div>
-                      <div>
-                        <span>Site visits</span>
-                        <strong>{signals?.site_visits_last_3m ?? "-"}</strong>
-                      </div>
-                      <div>
-                        <span>Content downloads</span>
-                        <strong>{signals?.content_downloads_last_3m ?? "-"}</strong>
-                      </div>
-                      <div>
-                        <span>Webinar signups</span>
-                        <strong>{signals?.webinar_signups_last_3m ?? "-"}</strong>
-                      </div>
+              <div className="table">
+                {filteredContacts.map((hcp) => (
+                  <button
+                    key={hcp.hcp_id}
+                    className={`row ${selected?.hcp_id === hcp.hcp_id ? "active" : ""}`}
+                    onClick={() => {
+                      setSelected(hcp);
+                      setSignals(null);
+                    }}
+                  >
+                    <div>
+                      <strong>{hcp.name}</strong>
+                      <span>{hcp.specialty}</span>
                     </div>
-                  )}
-                </div>
-
-                <div className="detail-card actions">
-                  <h3>Next Best Action</h3>
-                  <p className="action-label">
-                    {nba?.action ? actionLabels[nba.action] || nba.action : "Generate recommendation"}
-                  </p>
-                  <p className="muted">{nba?.rationale || ""}</p>
-                  <button className="primary" onClick={handleNba} disabled={loadingNba}>
-                    {loadingNba ? "Generating..." : "Generate NBA"}
+                    <div className="row-meta">
+                      <span className="badge">{hcp.segment}</span>
+                      <span className="muted">{hcp.lastInteraction}</span>
+                    </div>
                   </button>
-                </div>
+                ))}
+              </div>
+            </section>
 
-                <div className="detail-card email">
-                  <div className="email-header">
-                    <h3>Draft email</h3>
-                    <span className="tag">1st draft</span>
+            <section className="panel detail">
+              <div className="detail-header">
+                <div>
+                  <h2>HCP detail</h2>
+                  <p className="muted">Live signals used by the agent</p>
+                </div>
+                <span className="status">Updated just now</span>
+              </div>
+
+              {selected ? (
+                <div className="detail-grid">
+                  <div className="detail-card">
+                    <h3>{selected.name}</h3>
+                    <p>{selected.specialty}</p>
+                    <p>{selected.institution}</p>
+                    <p className="muted">{selected.hcp_id}</p>
                   </div>
-                  <div className="email-body">
-                    {email ? (
-                      <>
-                        <p className="subject">{email.subject || "Draft"}</p>
-                        <p>{email.greeting}</p>
-                        <p>{email.body}</p>
-                        <p>{email.cta}</p>
-                        <p>{email.closing}</p>
-                      </>
+
+                  <div className="detail-card signal">
+                    <h3>Signals summary</h3>
+                    {loadingSignals ? (
+                      <p className="muted">Loading signals...</p>
                     ) : (
-                      <p className="muted">Generate a personalized email draft.</p>
+                      <ul className="signal-list">
+                        <li>
+                          <span>Segment</span>
+                          <strong>{signals?.segment || selected.segment}</strong>
+                        </li>
+                        <li>
+                          <span>Rx volume (3m)</span>
+                          <strong>{signals?.trx_last_3m ?? "-"}</strong>
+                        </li>
+                        <li>
+                          <span>Nrx volume (3m)</span>
+                          <strong>{signals?.nrx_last_3m ?? "-"}</strong>
+                        </li>
+                        <li>
+                          <span>Share (3m avg)</span>
+                          <strong>{formatPct(signals?.avg_share_last_3m)}</strong>
+                        </li>
+                        <li>
+                          <span>Growth (3m)</span>
+                          <strong>{formatPct(signals?.trx_growth_pct)}</strong>
+                        </li>
+                      </ul>
                     )}
                   </div>
-                  <button className="secondary" onClick={handleEmail} disabled={loadingEmail}>
-                    {loadingEmail ? "Drafting..." : "Draft Email"}
-                  </button>
+
+                  <div className="detail-card timeline">
+                    <h3>Engagement + intent</h3>
+                    {loadingSignals ? (
+                      <p className="muted">Loading intent...</p>
+                    ) : (
+                      <div className="intent-grid">
+                        <div>
+                          <span>Emails sent</span>
+                          <strong>{signals?.emails_last_3m ?? "-"}</strong>
+                        </div>
+                        <div>
+                          <span>Calls made</span>
+                          <strong>{signals?.calls_last_3m ?? "-"}</strong>
+                        </div>
+                        <div>
+                          <span>Visits</span>
+                          <strong>{signals?.visits_last_3m ?? "-"}</strong>
+                        </div>
+                        <div>
+                          <span>Site visits</span>
+                          <strong>{signals?.site_visits_last_3m ?? "-"}</strong>
+                        </div>
+                        <div>
+                          <span>Content downloads</span>
+                          <strong>{signals?.content_downloads_last_3m ?? "-"}</strong>
+                        </div>
+                        <div>
+                          <span>Webinar signups</span>
+                          <strong>{signals?.webinar_signups_last_3m ?? "-"}</strong>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="detail-card actions">
+                    <h3>Next Best Action</h3>
+                    <p className="action-label">
+                      {nba?.action ? actionLabels[nba.action] || nba.action : "Generate recommendation"}
+                    </p>
+                    <p className="muted">{nba?.rationale || nba?.raw || ""}</p>
+                    <button
+                      className="primary"
+                      onClick={() => void handleGenerate("nba")}
+                      disabled={!ready || runStatus === "running"}
+                    >
+                      {runStatus === "running" && panelMode === "nba" ? "Streaming..." : "Generate NBA"}
+                    </button>
+                  </div>
+
+                  <div className="detail-card email">
+                    <div className="email-header">
+                      <h3>Draft email</h3>
+                      <span className="tag">1st draft</span>
+                    </div>
+                    <div className="email-body">
+                      {email ? (
+                        <>
+                          <p className="subject">{email.subject || "Draft"}</p>
+                          <p>{email.greeting}</p>
+                          <p>{email.body || email.raw}</p>
+                          <p>{email.cta}</p>
+                          <p>{email.closing}</p>
+                        </>
+                      ) : (
+                        <p className="muted">Generate a personalized email draft.</p>
+                      )}
+                    </div>
+                    <button
+                      className="secondary"
+                      onClick={() => void handleGenerate("email")}
+                      disabled={!ready || runStatus === "running"}
+                    >
+                      {runStatus === "running" && panelMode === "email" ? "Streaming..." : "Generate Email"}
+                    </button>
+                  </div>
                 </div>
-              </div>
-            ) : (
-              <p className="muted">Select a contact to see details.</p>
-            )}
-            {error ? <p className="error">{error}</p> : null}
-          </section>
-        </main>
+              ) : (
+                <p className="muted">Select a contact to see details.</p>
+              )}
+            </section>
+          </main>
+
+          <GenerationPanel
+            open={panelOpen}
+            mode={panelMode}
+            status={runStatus}
+            error={runError}
+            events={runEvents}
+            assistantText={assistantText}
+            nba={nba}
+            email={email}
+            onClose={() => setPanelOpen(false)}
+          />
+        </section>
       </div>
     </div>
   );
+}
+
+function errorMessage(error: unknown, fallback: string): string {
+  if (!error || typeof error !== "object") return fallback;
+  if ("message" in error && typeof error.message === "string") return error.message;
+  return fallback;
+}
+
+function formatHealthMessage(health: HealthStatus): string {
+  const missing = health.missing_config || [];
+  const missingObjects = health.details?.missing_objects || [];
+  const sqlError = health.details?.sql_error;
+  const parts = [];
+  if (missing.length > 0) parts.push(`Missing config: ${missing.join(", ")}`);
+  if (missingObjects.length > 0) parts.push(`Missing objects: ${missingObjects.join(", ")}`);
+  if (sqlError) parts.push(`SQL error: ${sqlError}`);
+  return parts.join(" | ") || "Runtime is not ready.";
 }

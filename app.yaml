@@ -14,3 +14,7 @@ env:
     value: main
   - name: NBA_SCHEMA
     value: nba_demo
+  - name: NBA_ALLOW_FALLBACK
+    value: "false"
+  - name: NBA_DISABLE_OPENAI_TRACING
+    value: "true"
