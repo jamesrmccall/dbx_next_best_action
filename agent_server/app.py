@@ -10,8 +10,8 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from agents.agent_core import run_agent
-from agents.sql_tools import fetch_contacts, ucf_hcp_signals, ucf_hcp_segment
+from nba_runtime.agent_core import run_agent
+from nba_runtime.sql_tools import fetch_contacts, ucf_hcp_signals, ucf_hcp_segment
 from agent_server.agent import get_agent
 
 app = FastAPI(title="NBA Agent App")

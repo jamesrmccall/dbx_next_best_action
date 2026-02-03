@@ -7,7 +7,7 @@ except ImportError as exc:  # pragma: no cover
         "MLflow ResponsesAgent is required. Ensure mlflow>=2.13 is installed."
     ) from exc
 
-from agents.agent_core import run_agent
+from nba_runtime.agent_core import run_agent
 
 
 class UnifiedResponsesAgent(ResponsesAgent):

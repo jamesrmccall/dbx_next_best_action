@@ -4,7 +4,7 @@ from typing import Any, Dict
 
 from databricks.sdk import WorkspaceClient
 
-from agents.config import CATALOG, SCHEMA, WAREHOUSE_ID
+from nba_runtime.config import CATALOG, SCHEMA, WAREHOUSE_ID
 
 
 def _get_client() -> WorkspaceClient:

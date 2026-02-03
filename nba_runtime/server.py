@@ -2,9 +2,9 @@ from typing import Optional
 
 from fastapi import FastAPI
 
-from agents.email_agent import run_email_agent
-from agents.nba_agent import run_nba_agent
-from agents.sql_tools import fetch_contacts
+from nba_runtime.email_agent import run_email_agent
+from nba_runtime.nba_agent import run_nba_agent
+from nba_runtime.sql_tools import fetch_contacts
 
 app = FastAPI(title="NBA Agent API")
 

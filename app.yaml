@@ -10,9 +10,3 @@ env:
     value: main
   - name: NBA_SCHEMA
     value: nba_demo
-  - name: DATABRICKS_HOST
-    valueFrom: DATABRICKS_HOST
-  - name: DATABRICKS_TOKEN
-    valueFrom: DATABRICKS_TOKEN
-  - name: DATABRICKS_WAREHOUSE_ID
-    valueFrom: DATABRICKS_WAREHOUSE_ID

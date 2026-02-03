@@ -42,7 +42,7 @@ databricks bundle deploy --target dev
 
 5. Set bundle variables for the target: `var.existing_cluster_id`, `var.warehouse_id`, `var.catalog`, `var.schema`, and `var.model`.
 6. Run the `setup_nba_data` job to create tables, functions, and synthetic data.
-7. Create or update app secrets/vars for `DATABRICKS_HOST`, `DATABRICKS_TOKEN`, `DATABRICKS_WAREHOUSE_ID`, `NBA_CATALOG`, `NBA_SCHEMA`, and `NBA_MODEL`.
+7. In the Databricks App settings, add environment variables for `DATABRICKS_HOST`, `DATABRICKS_TOKEN`, `DATABRICKS_WAREHOUSE_ID`, `NBA_CATALOG`, `NBA_SCHEMA`, and `NBA_MODEL`.
 8. Build the UI (optional). The app entrypoint will attempt to build the React UI if `app/dist` is missing.
 9. Start the Databricks App and open it in the browser.
 
@@ -65,7 +65,7 @@ If you update the UI, redeploy the bundle or restart the app to pick up the late
 Run the agent API server:
 
 ```bash
-python -m uvicorn agents.server:app --reload
+python -m uvicorn nba_runtime.server:app --reload
 ```
 
 Run the app:
@@ -116,7 +116,7 @@ to the workspace setup.
 - `bundle.yaml`: Databricks Asset Bundle definition
 - `sql/`: DDL + functions
 - `data/`: synthetic data generator
-- `agents/`: agent runtime and tools
+- `nba_runtime/`: agent runtime and tools
 - `notebooks/`: setup notebook for data
 - `app/`: React Databricks App
 
