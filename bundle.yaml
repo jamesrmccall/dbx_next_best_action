@@ -32,4 +32,4 @@ resources:
   apps:
     nba_cockpit:
       name: nba-cockpit
-      path: .
+      source_code_path: .

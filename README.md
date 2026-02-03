@@ -45,6 +45,18 @@ databricks bundle deploy --target dev
 8. Build the UI (optional). The app entrypoint will attempt to build the React UI if `app/dist` is missing.
 9. Start the Databricks App and open it in the browser.
 
+## Run This After Deploy (Required)
+
+`bundle deploy` only creates workspace resources. It does not execute jobs or create data.
+
+1. Run the setup job to create tables, functions, and synthetic data:
+
+```bash
+databricks bundle run setup_nba_data --target dev
+```
+
+2. Start the app from the Databricks Apps page.
+
 If you update the UI, redeploy the bundle or restart the app to pick up the latest build.
 
 ## Local Dev (optional)
