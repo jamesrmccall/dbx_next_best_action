@@ -44,7 +44,38 @@ with open(sql_path, "r", encoding="utf-8") as f:
     ddl_lines = [line for line in f if not line.lstrip().startswith("--")]
 
 ddl = "\n".join(ddl_lines)
-for statement in [s.strip() for s in ddl.split(";") if s.strip()]:
+def split_sql(sql_text: str) -> list[str]:
+    statements = []
+    current = []
+    in_single = False
+    i = 0
+    while i < len(sql_text):
+        ch = sql_text[i]
+        if ch == "'":
+            current.append(ch)
+            if in_single:
+                if i + 1 < len(sql_text) and sql_text[i + 1] == "'":
+                    current.append("'")
+                    i += 1
+                else:
+                    in_single = False
+            else:
+                in_single = True
+        elif ch == ";" and not in_single:
+            stmt = "".join(current).strip()
+            if stmt:
+                statements.append(stmt)
+            current = []
+        else:
+            current.append(ch)
+        i += 1
+    stmt = "".join(current).strip()
+    if stmt:
+        statements.append(stmt)
+    return statements
+
+
+for statement in split_sql(ddl):
     spark.sql(statement)
 
 # COMMAND ----------
@@ -69,7 +100,7 @@ with open(gold_sql_path, "r", encoding="utf-8") as f:
     gold_lines = [line for line in f if not line.lstrip().startswith("--")]
 
 gold_sql = "\n".join(gold_lines)
-for idx, statement in enumerate([s.strip() for s in gold_sql.split(";") if s.strip()], start=1):
+for idx, statement in enumerate(split_sql(gold_sql), start=1):
     print(f"Running gold SQL statement {idx}:")
     print(statement)
     spark.sql(statement)

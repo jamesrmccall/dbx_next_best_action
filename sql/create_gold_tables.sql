@@ -134,8 +134,8 @@ SELECT
     WHEN form_fills_last_3m > 0 THEN 'Recent intent signal indicates immediate interest.'
     WHEN webinar_signups_last_3m > 1 THEN 'High engagement suggests a live visit.'
     WHEN emails_last_3m < 2 THEN 'Low recent email activity, an email nudge is appropriate.'
-    WHEN calls_last_3m < 1 THEN 'No recent calls; a call can re-engage.'
-    ELSE 'Current engagement levels are stable; deprioritize this cycle.'
+    WHEN calls_last_3m < 1 THEN 'No recent calls, a call can re-engage.'
+    ELSE 'Current engagement levels are stable, deprioritize this cycle.'
   END AS rationale
 FROM hcp_signals_gold;
 
