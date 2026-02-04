@@ -45,7 +45,7 @@ EVENT_RUN_FAILED = "run_failed"
 EVENT_RUN_COMPLETED = "run_completed"
 
 SPAN_TYPE_CHAIN = "CHAIN"
-SPAN_TYPE_TOOL = "TOOL"
+SPAN_TYPE_RETRIEVER = "RETRIEVER"
 SPAN_TYPE_CHAT_MODEL = "CHAT_MODEL"
 SPAN_TYPE_PARSER = "PARSER"
 
@@ -179,11 +179,7 @@ def _run_generation_pipeline(
             parsed_output, raw_text = _generate_structured_output(hcp_id, mode, action_hint, tool_context)
             _set_span_outputs(
                 request_span,
-                {
-                    "mode": mode,
-                    "output": _summarize_for_trace(parsed_output, max_chars=3000),
-                    "raw": _summarize_for_trace(raw_text, max_chars=2000),
-                },
+                parsed_output,
             )
             return tool_events, parsed_output, raw_text, None
         except Exception as exc:
@@ -224,7 +220,7 @@ def _gather_tool_context(
                 "started_at": started_at,
             },
         }
-        with _trace_span(f"tool.{tool_name}", span_type=SPAN_TYPE_TOOL) as tool_span:
+        with _trace_span(f"tool.{tool_name}", span_type=SPAN_TYPE_RETRIEVER) as tool_span:
             _set_span_inputs(
                 tool_span,
                 {
@@ -250,7 +246,7 @@ def _gather_tool_context(
                     },
                 }
                 raise
-            _set_span_outputs(tool_span, output)
+            _set_span_outputs(tool_span, _retriever_output(tool_name=tool_name, hcp_id=hcp_id, payload=output))
         yield {
             "event": EVENT_TOOL_CALL_OUTPUT,
             "data": {
@@ -362,7 +358,12 @@ def _run_model(
             _mark_span_error(model_span, error)
             raise error from exc
 
-        output_text = result.output_text if hasattr(result, "output_text") else str(result)
+        model_output = _extract_run_result_output(result)
+        if isinstance(model_output, dict):
+            _set_span_outputs(model_span, _chat_completion_output(model_output))
+            return model_output
+
+        output_text = str(model_output)
         try:
             decoded = json.loads(output_text)
             if isinstance(decoded, dict):
@@ -674,6 +675,86 @@ def _mark_span_error(span: Any, exc: Exception) -> None:
     if _call_method(span, "set_status", "ERROR"):
         return
     _call_method(span, "set_status", status="ERROR")
+
+
+def _extract_run_result_output(result: Any) -> Dict[str, Any] | str:
+    final_output = getattr(result, "final_output", None)
+    if final_output is not None:
+        coerced = _coerce_result_payload(final_output)
+        if coerced is not None:
+            return coerced
+
+    output_text = getattr(result, "output_text", None)
+    if isinstance(output_text, str) and output_text.strip():
+        return output_text
+
+    output = getattr(result, "output", None)
+    coerced_output = _coerce_result_payload(output)
+    if coerced_output is not None:
+        return coerced_output
+
+    return str(result)
+
+
+def _coerce_result_payload(value: Any) -> Dict[str, Any] | str | None:
+    if value is None:
+        return None
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str):
+        return value
+
+    model_dump = getattr(value, "model_dump", None)
+    if callable(model_dump):
+        try:
+            dumped = model_dump()
+            if isinstance(dumped, dict):
+                return dumped
+            if isinstance(dumped, str):
+                return dumped
+        except Exception:
+            pass
+
+    to_dict = getattr(value, "dict", None)
+    if callable(to_dict):
+        try:
+            dumped = to_dict()
+            if isinstance(dumped, dict):
+                return dumped
+            if isinstance(dumped, str):
+                return dumped
+        except Exception:
+            pass
+
+    try:
+        text = json.dumps(value, ensure_ascii=True, default=str)
+        if text:
+            return text
+    except Exception:
+        pass
+
+    try:
+        return str(value)
+    except Exception:
+        return None
+
+
+def _retriever_output(tool_name: str, hcp_id: str, payload: Any) -> list[Dict[str, Any]]:
+    if isinstance(payload, str):
+        page_content = payload
+    else:
+        try:
+            page_content = json.dumps(payload, ensure_ascii=True, default=str)
+        except Exception:
+            page_content = str(payload)
+
+    return [
+        {
+            "id": f"{tool_name}:{hcp_id}",
+            "page_content": _truncate_text(page_content, max_chars=3500),
+            "metadata": {"tool_name": tool_name, "hcp_id": hcp_id},
+        }
+    ]
 
 
 def _chat_completion_output(payload: Any) -> Dict[str, Any]:
