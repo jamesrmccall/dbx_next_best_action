@@ -176,6 +176,7 @@ def generate_stream(
         return
 
     if assistant_delta_count == 0 and not assistant_streamed:
+        print(f"No live assistant deltas observed for run_id={run_id}; emitting buffered output chunks.")
         for index, chunk in enumerate(_chunk_text(raw_text or json.dumps(parsed_output), size=80)):
             yield {
                 "event": EVENT_ASSISTANT_DELTA,
@@ -672,16 +673,32 @@ def _run_agent_with_optional_streaming(
 
     run_streamed = getattr(Runner, "run_streamed", None)
     if callable(run_streamed):
-        try:
-            streamed_result = run_streamed(agent, prompt)
-            if asyncio.iscoroutine(streamed_result):
-                streamed_result = _run_async(streamed_result)
-            streamed_text = _collect_streamed_output(streamed_result, emit_assistant_delta=emit_assistant_delta)
-            return streamed_result, streamed_text, True, None
-        except Exception as exc:
-            result = Runner.run_sync(agent, prompt)
-            reason = f"{exc.__class__.__name__}: {exc}"
-            return result, "", False, reason
+        stream_attempts: list[tuple[str, Callable[[], Any]]] = [
+            ("run_streamed(agent, prompt)", lambda: run_streamed(agent, prompt)),
+            ("run_streamed(agent, input=prompt)", lambda: run_streamed(agent, input=prompt)),
+            (
+                "run_streamed(agent, input=[message])",
+                lambda: run_streamed(agent, input=[{"role": "user", "content": prompt}]),
+            ),
+        ]
+        stream_errors: list[str] = []
+        for attempt_name, run_attempt in stream_attempts:
+            try:
+                streamed_result = run_attempt()
+                if asyncio.iscoroutine(streamed_result):
+                    streamed_result = _run_async(streamed_result)
+                streamed_text = _collect_streamed_output(
+                    streamed_result,
+                    emit_assistant_delta=emit_assistant_delta,
+                )
+                return streamed_result, streamed_text, True, None
+            except Exception as exc:
+                stream_errors.append(f"{attempt_name}: {exc.__class__.__name__}: {exc}")
+
+        result = Runner.run_sync(agent, prompt)
+        reason = " | ".join(stream_errors) if stream_errors else "run_streamed_failed"
+        print(f"Streaming fallback to run_sync: {reason}")
+        return result, "", False, reason
 
     result = Runner.run_sync(agent, prompt)
     return result, "", False, None
@@ -693,17 +710,27 @@ def _collect_streamed_output(
     emit_assistant_delta: Callable[[str], None],
 ) -> str:
     stream_events = getattr(streamed_result, "stream_events", None)
-    if not callable(stream_events):
-        return ""
 
     async def _consume() -> str:
         chunks: list[str] = []
-        async for event in stream_events():
-            delta = _extract_assistant_delta_from_stream_event(event)
-            if not delta:
-                continue
-            chunks.append(delta)
-            emit_assistant_delta(delta)
+        if callable(stream_events):
+            async for event in stream_events():
+                delta = _extract_assistant_delta_from_stream_event(event)
+                if not delta:
+                    continue
+                chunks.append(delta)
+                emit_assistant_delta(delta)
+            return "".join(chunks)
+
+        text_stream = getattr(streamed_result, "text_stream", None)
+        if callable(text_stream):
+            async for chunk in text_stream():
+                if not isinstance(chunk, str) or not chunk:
+                    continue
+                chunks.append(chunk)
+                emit_assistant_delta(chunk)
+            return "".join(chunks)
+
         return "".join(chunks)
 
     return _run_async(_consume())
@@ -713,30 +740,46 @@ def _extract_assistant_delta_from_stream_event(event: Any) -> str | None:
     if event is None:
         return None
 
-    event_type = getattr(event, "type", None)
-    if isinstance(event, dict):
-        event_type = event.get("type")
-    if event_type != "raw_response_event":
-        return None
+    event_type = _get_event_value(event, "type")
+    direct_delta = _coerce_delta_text(_get_event_value(event, "delta"))
+    if direct_delta and _looks_like_text_delta_event(event_type):
+        return direct_delta
 
-    raw_event = getattr(event, "data", None)
-    if isinstance(event, dict):
-        raw_event = event.get("data")
+    if _coerce_delta_text(_get_event_value(event, "text")) and _looks_like_text_delta_event(event_type):
+        return _coerce_delta_text(_get_event_value(event, "text"))
+
+    raw_event = _get_event_value(event, "data")
     if raw_event is None:
         return None
 
-    raw_type = getattr(raw_event, "type", None)
-    if isinstance(raw_event, dict):
-        raw_type = raw_event.get("type")
-    if not isinstance(raw_type, str) or "output_text.delta" not in raw_type:
-        return None
+    raw_type = _get_event_value(raw_event, "type")
+    raw_delta = _coerce_delta_text(_get_event_value(raw_event, "delta"))
+    if raw_delta and _looks_like_text_delta_event(raw_type):
+        return raw_delta
 
-    delta = getattr(raw_event, "delta", None)
-    if isinstance(raw_event, dict):
-        delta = raw_event.get("delta")
-    if isinstance(delta, str):
-        return delta
+    raw_text = _coerce_delta_text(_get_event_value(raw_event, "text"))
+    if raw_text and _looks_like_text_delta_event(raw_type):
+        return raw_text
     return None
+
+
+def _get_event_value(value: Any, key: str) -> Any:
+    if isinstance(value, dict):
+        return value.get(key)
+    return getattr(value, key, None)
+
+
+def _coerce_delta_text(value: Any) -> str | None:
+    if isinstance(value, str) and value:
+        return value
+    return None
+
+
+def _looks_like_text_delta_event(event_type: Any) -> bool:
+    if not isinstance(event_type, str):
+        return False
+    normalized = event_type.lower()
+    return "delta" in normalized and ("text" in normalized or "output_text" in normalized)
 
 
 def _run_async(coro: Any) -> Any:
