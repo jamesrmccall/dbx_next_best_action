@@ -1,5 +1,8 @@
+import asyncio
 import json
 import os
+import queue
+import threading
 import time
 import uuid
 from contextlib import contextmanager, nullcontext
@@ -22,16 +25,23 @@ from nba_runtime.sql_tools import (
 try:
     from agents import Agent, Runner, function_tool
     try:
-        from agents import set_default_openai_client
+        from agents import set_default_openai_api, set_default_openai_client
     except ImportError:  # pragma: no cover
+        set_default_openai_api = None
         set_default_openai_client = None
+    try:
+        from agents.tracing import set_trace_processors
+    except ImportError:  # pragma: no cover
+        set_trace_processors = None
     AGENTS_SDK_AVAILABLE = True
 except ImportError:  # pragma: no cover
     AGENTS_SDK_AVAILABLE = False
     Agent = None  # type: ignore[assignment]
     Runner = None  # type: ignore[assignment]
     function_tool = None  # type: ignore[assignment]
+    set_default_openai_api = None  # type: ignore[assignment]
     set_default_openai_client = None  # type: ignore[assignment]
+    set_trace_processors = None  # type: ignore[assignment]
 
 _OPENAI_CLIENT_CONFIGURED = False
 _TRACING_CONFIGURED = False
@@ -106,27 +116,71 @@ def generate_stream(
     started_at = _now_iso()
     _configure_mlflow_tracing()
     yield {"event": EVENT_RUN_STARTED, "data": {"run_id": run_id, "hcp_id": hcp_id, "mode": mode, "started_at": started_at}}
+    stream_queue: queue.Queue[Any] = queue.Queue()
+    stream_done_sentinel = object()
+    result_payload: Dict[str, Any] = {
+        "parsed_output": {},
+        "raw_text": "",
+        "run_error": None,
+        "assistant_streamed": False,
+    }
 
-    tool_events, parsed_output, raw_text, run_error = _run_generation_pipeline(
-        run_id=run_id,
-        hcp_id=hcp_id,
-        mode=mode,
-        action_hint=action_hint,
-        started_at=started_at,
-    )
+    def _emit_stream_event(event: Dict[str, Any]) -> None:
+        stream_queue.put(event)
 
-    for event in tool_events:
-        yield event
+    def _worker() -> None:
+        parsed_output: Dict[str, Any] = {}
+        raw_text = ""
+        run_error: Dict[str, Any] | None = None
+        assistant_streamed = False
+        try:
+            parsed_output, raw_text, run_error, assistant_streamed = _run_generation_pipeline(
+                run_id=run_id,
+                hcp_id=hcp_id,
+                mode=mode,
+                action_hint=action_hint,
+                started_at=started_at,
+                emit_event=_emit_stream_event,
+            )
+        except Exception as exc:
+            run_error = {"run_id": run_id, "error_code": "generation_failed", "message": str(exc)}
+        finally:
+            result_payload["parsed_output"] = parsed_output
+            result_payload["raw_text"] = raw_text
+            result_payload["run_error"] = run_error
+            result_payload["assistant_streamed"] = assistant_streamed
+            stream_queue.put(stream_done_sentinel)
+
+    worker = threading.Thread(target=_worker, name=f"nba-generate-{run_id[:8]}", daemon=True)
+    worker.start()
+
+    assistant_delta_count = 0
+    while True:
+        event = stream_queue.get()
+        if event is stream_done_sentinel:
+            break
+        if isinstance(event, dict) and event.get("event") == EVENT_ASSISTANT_DELTA:
+            assistant_delta_count += 1
+        if isinstance(event, dict):
+            yield event
+
+    worker.join()
+
+    parsed_output = result_payload["parsed_output"]
+    raw_text = result_payload["raw_text"]
+    run_error = result_payload["run_error"]
+    assistant_streamed = bool(result_payload.get("assistant_streamed"))
 
     if run_error is not None:
         yield {"event": EVENT_RUN_FAILED, "data": run_error}
         return
 
-    for index, chunk in enumerate(_chunk_text(raw_text or json.dumps(parsed_output), size=80)):
-        yield {
-            "event": EVENT_ASSISTANT_DELTA,
-            "data": {"run_id": run_id, "mode": mode, "index": index, "delta": chunk},
-        }
+    if assistant_delta_count == 0 and not assistant_streamed:
+        for index, chunk in enumerate(_chunk_text(raw_text or json.dumps(parsed_output), size=80)):
+            yield {
+                "event": EVENT_ASSISTANT_DELTA,
+                "data": {"run_id": run_id, "mode": mode, "index": index, "delta": chunk},
+            }
 
     yield {
         "event": EVENT_FINAL_OUTPUT,
@@ -156,9 +210,41 @@ def run_agent(hcp_id: str, mode: GenerationMode, action_hint: str | None = None)
 
 
 def _run_generation_pipeline(
-    run_id: str, hcp_id: str, mode: GenerationMode, action_hint: str | None, started_at: str
-) -> tuple[list[Dict[str, Any]], Dict[str, Any], str, Dict[str, Any] | None]:
+    run_id: str,
+    hcp_id: str,
+    mode: GenerationMode,
+    action_hint: str | None,
+    started_at: str,
+    emit_event: Callable[[Dict[str, Any]], None],
+) -> tuple[Dict[str, Any], str, Dict[str, Any] | None, bool]:
     tool_events: list[Dict[str, Any]] = []
+    assistant_streamed = False
+    assistant_delta_index = 0
+    trace_tags = {"run_id": run_id, "hcp_id": hcp_id, "mode": mode}
+    if action_hint:
+        trace_tags["action_hint"] = action_hint
+
+    def _emit_tool_event(event: Dict[str, Any]) -> None:
+        tool_events.append(event)
+        emit_event(event)
+
+    def _emit_assistant_delta(delta: str) -> None:
+        nonlocal assistant_streamed, assistant_delta_index
+        if not delta:
+            return
+        assistant_streamed = True
+        emit_event(
+            {
+                "event": EVENT_ASSISTANT_DELTA,
+                "data": {
+                    "run_id": run_id,
+                    "mode": mode,
+                    "index": assistant_delta_index,
+                    "delta": delta,
+                },
+            }
+        )
+        assistant_delta_index += 1
 
     with _trace_span("nba_agent.generate", span_type=SPAN_TYPE_CHAIN) as request_span:
         _set_span_inputs(
@@ -171,6 +257,22 @@ def _run_generation_pipeline(
                 "started_at": started_at,
             },
         )
+        _update_current_trace(
+            tags={**trace_tags, "status": "running"},
+            request_preview=_truncate_text(
+                json.dumps(
+                    {
+                        "run_id": run_id,
+                        "hcp_id": hcp_id,
+                        "mode": mode,
+                        "action_hint": action_hint,
+                    },
+                    ensure_ascii=True,
+                    default=str,
+                ),
+                max_chars=1000,
+            ),
+        )
 
         try:
             parsed_output, raw_text, _tool_context = _generate_structured_output(
@@ -178,13 +280,21 @@ def _run_generation_pipeline(
                 hcp_id=hcp_id,
                 mode=mode,
                 action_hint=action_hint,
-                emit_tool_event=tool_events.append,
+                emit_tool_event=_emit_tool_event,
+                emit_assistant_delta=_emit_assistant_delta,
             )
             _set_span_outputs(
                 request_span,
                 parsed_output,
             )
-            return tool_events, parsed_output, raw_text, None
+            _update_current_trace(
+                tags={**trace_tags, "status": "completed"},
+                response_preview=_truncate_text(
+                    json.dumps(parsed_output, ensure_ascii=True, default=str),
+                    max_chars=1000,
+                ),
+            )
+            return parsed_output, raw_text, None, assistant_streamed
         except Exception as exc:
             _mark_span_error(request_span, exc)
             has_tool_error = any(
@@ -194,12 +304,11 @@ def _run_generation_pipeline(
                 for event in tool_events
             )
             error_code = "tool_call_failed" if has_tool_error else "generation_failed"
-            return (
-                tool_events,
-                {},
-                "",
-                {"run_id": run_id, "error_code": error_code, "message": str(exc)},
+            _update_current_trace(
+                tags={**trace_tags, "status": "failed", "error_code": error_code},
+                response_preview=_truncate_text(str(exc), max_chars=1000),
             )
+            return {}, "", {"run_id": run_id, "error_code": error_code, "message": str(exc)}, assistant_streamed
 
 
 def _select_tool_specs(mode: GenerationMode, action_hint: str | None) -> list[_ToolSpec]:
@@ -351,6 +460,7 @@ def _generate_structured_output(
     mode: GenerationMode,
     action_hint: str | None,
     emit_tool_event: Callable[[Dict[str, Any]], None],
+    emit_assistant_delta: Callable[[str], None],
 ) -> tuple[Dict[str, Any], str, Dict[str, Any]]:
     with _trace_span("nba_agent.tools", span_type=SPAN_TYPE_CHAIN) as tools_span:
         _set_span_inputs(tools_span, {"hcp_id": hcp_id, "mode": mode, "action_hint": action_hint})
@@ -360,6 +470,7 @@ def _generate_structured_output(
             mode=mode,
             action_hint=action_hint,
             emit_tool_event=emit_tool_event,
+            emit_assistant_delta=emit_assistant_delta,
         )
         _set_span_outputs(
             tools_span,
@@ -399,6 +510,7 @@ def _run_model(
     mode: GenerationMode,
     action_hint: str | None,
     emit_tool_event: Callable[[Dict[str, Any]], None],
+    emit_assistant_delta: Callable[[str], None],
 ) -> tuple[Dict[str, Any] | str, Dict[str, Any]]:
     settings = get_settings()
     _configure_tracing()
@@ -471,7 +583,15 @@ def _run_model(
         agent = build_agent(mode, runtime_tools)
 
         try:
-            result = Runner.run_sync(agent, prompt)
+            result, streamed_text, used_streaming, streaming_fallback_reason = _run_agent_with_optional_streaming(
+                agent=agent,
+                prompt=prompt,
+                emit_assistant_delta=emit_assistant_delta,
+            )
+            model_attrs: Dict[str, Any] = {"streaming_enabled": used_streaming}
+            if streaming_fallback_reason:
+                model_attrs["streaming_fallback_reason"] = streaming_fallback_reason
+            _set_span_attributes(model_span, model_attrs)
         except Exception as exc:
             if settings.allow_fallback:
                 fallback = _fallback_response(mode, action_hint, runtime.tool_context)
@@ -521,6 +641,8 @@ def _run_model(
             raise error
 
         model_output = _extract_run_result_output(result)
+        if isinstance(model_output, str) and model_output.startswith("RunResult:") and streamed_text.strip():
+            model_output = streamed_text
         if isinstance(model_output, dict):
             _set_model_chat_messages(model_output)
             _set_span_outputs(model_span, _chat_completion_output(model_output))
@@ -538,6 +660,106 @@ def _run_model(
         _set_model_chat_messages(output_text)
         _set_span_outputs(model_span, _chat_completion_output(output_text))
         return output_text, dict(runtime.tool_context)
+
+
+def _run_agent_with_optional_streaming(
+    agent: Agent,
+    prompt: str,
+    emit_assistant_delta: Callable[[str], None],
+) -> tuple[Any, str, bool, str | None]:
+    if Runner is None:
+        raise RuntimeError("OpenAI Agents SDK Runner is not available.")
+
+    run_streamed = getattr(Runner, "run_streamed", None)
+    if callable(run_streamed):
+        try:
+            streamed_result = run_streamed(agent, prompt)
+            if asyncio.iscoroutine(streamed_result):
+                streamed_result = _run_async(streamed_result)
+            streamed_text = _collect_streamed_output(streamed_result, emit_assistant_delta=emit_assistant_delta)
+            return streamed_result, streamed_text, True, None
+        except Exception as exc:
+            result = Runner.run_sync(agent, prompt)
+            reason = f"{exc.__class__.__name__}: {exc}"
+            return result, "", False, reason
+
+    result = Runner.run_sync(agent, prompt)
+    return result, "", False, None
+
+
+def _collect_streamed_output(
+    streamed_result: Any,
+    *,
+    emit_assistant_delta: Callable[[str], None],
+) -> str:
+    stream_events = getattr(streamed_result, "stream_events", None)
+    if not callable(stream_events):
+        return ""
+
+    async def _consume() -> str:
+        chunks: list[str] = []
+        async for event in stream_events():
+            delta = _extract_assistant_delta_from_stream_event(event)
+            if not delta:
+                continue
+            chunks.append(delta)
+            emit_assistant_delta(delta)
+        return "".join(chunks)
+
+    return _run_async(_consume())
+
+
+def _extract_assistant_delta_from_stream_event(event: Any) -> str | None:
+    if event is None:
+        return None
+
+    event_type = getattr(event, "type", None)
+    if isinstance(event, dict):
+        event_type = event.get("type")
+    if event_type != "raw_response_event":
+        return None
+
+    raw_event = getattr(event, "data", None)
+    if isinstance(event, dict):
+        raw_event = event.get("data")
+    if raw_event is None:
+        return None
+
+    raw_type = getattr(raw_event, "type", None)
+    if isinstance(raw_event, dict):
+        raw_type = raw_event.get("type")
+    if not isinstance(raw_type, str) or "output_text.delta" not in raw_type:
+        return None
+
+    delta = getattr(raw_event, "delta", None)
+    if isinstance(raw_event, dict):
+        delta = raw_event.get("delta")
+    if isinstance(delta, str):
+        return delta
+    return None
+
+
+def _run_async(coro: Any) -> Any:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro)
+
+    result_box: Dict[str, Any] = {}
+    error_box: Dict[str, Exception] = {}
+
+    def _runner() -> None:
+        try:
+            result_box["value"] = asyncio.run(coro)
+        except Exception as exc:
+            error_box["error"] = exc
+
+    thread = threading.Thread(target=_runner, name="nba-agent-async", daemon=True)
+    thread.start()
+    thread.join()
+    if "error" in error_box:
+        raise error_box["error"]
+    return result_box.get("value")
 
 
 def _fallback_response(
@@ -607,6 +829,22 @@ def _configure_openai_client() -> bool:
     if not host:
         return False
 
+    try:
+        if callable(set_default_openai_api):
+            set_default_openai_api("chat_completions")
+    except Exception:
+        pass
+
+    # Prefer Databricks-native OpenAI bridge when available.
+    try:
+        from databricks_openai import AsyncDatabricksOpenAI
+
+        set_default_openai_client(AsyncDatabricksOpenAI())
+        _OPENAI_CLIENT_CONFIGURED = True
+        return True
+    except Exception:
+        pass
+
     api_key = os.environ.get("OPENAI_API_KEY") or _oauth_access_token()
     if not api_key:
         return False
@@ -630,7 +868,20 @@ def _configure_tracing() -> None:
         return
 
     settings = get_settings()
+    mlflow_openai = getattr(mlflow, "openai", None)
+    autolog = getattr(mlflow_openai, "autolog", None)
+    if callable(autolog):
+        try:
+            autolog()
+        except Exception:
+            pass
+
     if settings.disable_openai_tracing:
+        if callable(set_trace_processors):
+            try:
+                set_trace_processors([])
+            except Exception:
+                pass
         os.environ.setdefault("OPENAI_AGENTS_DISABLE_TRACING", "1")
         if AGENTS_SDK_AVAILABLE:  # pragma: no cover - depends on installed SDK
             try:
@@ -640,7 +891,7 @@ def _configure_tracing() -> None:
                     agents.set_tracing_disabled(True)
             except Exception:
                 pass
-        print("OpenAI Agents tracing disabled in app runtime; using MLflow tracing.")
+        print("OpenAI Agents tracing disabled in app runtime; MLflow trace processors are active.")
     else:
         print("OpenAI Agents tracing enabled in app runtime.")
 
@@ -696,6 +947,39 @@ def _configure_mlflow_tracking_uri() -> None:
             mlflow.set_tracking_uri("databricks")
         except Exception as exc:
             print(f"Failed to set MLflow tracking URI to databricks: {exc}")
+
+
+def _update_current_trace(
+    *,
+    tags: Dict[str, Any] | None = None,
+    request_preview: str | None = None,
+    response_preview: str | None = None,
+) -> None:
+    update_current_trace = getattr(mlflow, "update_current_trace", None)
+    if not callable(update_current_trace):
+        return
+
+    kwargs: Dict[str, Any] = {}
+    if tags:
+        kwargs["tags"] = {key: str(value) for key, value in tags.items() if value is not None}
+    if request_preview is not None:
+        kwargs["request_preview"] = _truncate_text(str(request_preview), max_chars=1200)
+    if response_preview is not None:
+        kwargs["response_preview"] = _truncate_text(str(response_preview), max_chars=1200)
+    if not kwargs:
+        return
+
+    try:
+        update_current_trace(**kwargs)
+    except TypeError:
+        fallback_kwargs = {key: value for key, value in kwargs.items() if key == "tags"}
+        if fallback_kwargs:
+            try:
+                update_current_trace(**fallback_kwargs)
+            except Exception:
+                pass
+    except Exception:
+        pass
 
 
 def _build_trace_destination(experiment_id: str | None) -> Any:

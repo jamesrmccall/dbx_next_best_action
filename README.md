@@ -38,6 +38,7 @@ Bundle variables to set:
 ```bash
 databricks bundle validate
 databricks bundle deploy --target dev
+databricks bundle run nba_cockpit --target dev
 ```
 
 5. Set bundle variables for the target: `var.existing_cluster_id`, `var.warehouse_id`, `var.catalog`, `var.schema`, and `var.model`.
@@ -50,7 +51,7 @@ databricks bundle deploy --target dev
 
 ## Run This After Deploy (Required)
 
-`bundle deploy` only creates workspace resources. It does not execute jobs or create data.
+`bundle deploy` only creates or updates workspace resources. It does not create data, and it does not restart the app process.
 
 1. Run the setup job to create tables, functions, and synthetic data:
 
@@ -60,19 +61,37 @@ databricks bundle run setup_nba_data --target dev
 
 The setup job also creates the MLflow tracing experiment (if missing) and prints the experiment ID.
 
-2. Start the app from the Databricks Apps page.
+2. Start or restart the app:
+
+```bash
+databricks bundle run nba_cockpit --target dev
+```
 
 If you update the UI, redeploy the bundle or restart the app to pick up the latest build.
 
 ## Local Dev (optional)
 
-Run the agent API server:
+Install Python dependencies:
 
 ```bash
-python -m uvicorn nba_runtime.server:app --reload
+python -m pip install -r requirements.txt
 ```
 
-Run the app:
+Run the app API server:
+
+```bash
+python -m uvicorn agent_server.app:app --reload --port 8000
+```
+
+Smoke test streaming:
+
+```bash
+curl -N -X POST http://localhost:8000/api/generate/stream \
+  -H "Content-Type: application/json" \
+  -d '{"hcp_id":"HCP-00001","mode":"nba"}'
+```
+
+Run the React app:
 
 ```bash
 cd app
@@ -93,6 +112,13 @@ Databricks App runtime already injects `DATABRICKS_HOST`, `DATABRICKS_CLIENT_ID`
 `DATABRICKS_CLIENT_SECRET`, which this app uses for OAuth M2M auth.
 
 The entrypoint will build the React app (`npm install` + `npm run build`) if `app/dist` is missing.
+
+For deployed-app debugging:
+
+```bash
+databricks apps logs nba-cockpit --follow
+databricks apps get nba-cockpit --output json
+```
 
 Runtime readiness endpoint:
 
