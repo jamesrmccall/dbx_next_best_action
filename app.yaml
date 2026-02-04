@@ -14,6 +14,10 @@ env:
     value: main
   - name: NBA_SCHEMA
     value: nba_demo
+  - name: NBA_MLFLOW_EXPERIMENT
+    value: /Shared/nba-demo
+  - name: MLFLOW_TRACKING_URI
+    value: databricks
   - name: NBA_ALLOW_FALLBACK
     value: "false"
   - name: NBA_DISABLE_OPENAI_TRACING

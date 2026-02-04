@@ -58,6 +58,8 @@ databricks bundle deploy --target dev
 databricks bundle run setup_nba_data --target dev
 ```
 
+The setup job also creates the MLflow tracing experiment (if missing) and prints the experiment ID.
+
 2. Start the app from the Databricks Apps page.
 
 If you update the UI, redeploy the bundle or restart the app to pick up the latest build.
@@ -128,6 +130,8 @@ Environment variables used by agent code:
 - `NBA_SCHEMA` (default: `nba_demo`)
 - `NBA_MODEL` (defaults to `SERVING_ENDPOINT` if present)
 - `NBA_MLFLOW_EXPERIMENT` (default: `/Shared/nba-demo`)
+- `NBA_MLFLOW_EXPERIMENT_ID` (optional; recommended in app runtime to avoid experiment-name lookup/create behavior)
+- `MLFLOW_TRACKING_URI` (set to `databricks` in Databricks App runtime)
 
 For OpenAI Agents SDK, ensure the OpenAI-compatible client is configured to point at the
 Databricks serving endpoint. If you use `databricks-openai`, set the endpoint and auth according

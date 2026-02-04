@@ -75,70 +75,37 @@ def generate_stream(
     run_id = str(uuid.uuid4())
     started_at = _now_iso()
     _configure_mlflow_tracing()
+    yield {"event": EVENT_RUN_STARTED, "data": {"run_id": run_id, "hcp_id": hcp_id, "mode": mode, "started_at": started_at}}
 
-    with _trace_span("nba_agent.generate", span_type="AGENT") as request_span:
-        _set_span_inputs(
-            request_span,
-            {
-                "run_id": run_id,
-                "hcp_id": hcp_id,
-                "mode": mode,
-                "action_hint": action_hint,
-                "started_at": started_at,
-            },
-        )
+    tool_events, parsed_output, raw_text, run_error = _run_generation_pipeline(
+        run_id=run_id,
+        hcp_id=hcp_id,
+        mode=mode,
+        action_hint=action_hint,
+        started_at=started_at,
+    )
 
-        yield {"event": EVENT_RUN_STARTED, "data": {"run_id": run_id, "hcp_id": hcp_id, "mode": mode, "started_at": started_at}}
+    for event in tool_events:
+        yield event
 
-        tool_context: Dict[str, Any] = {}
-        try:
-            with _trace_span("nba_agent.tools", span_type="CHAIN") as tools_span:
-                _set_span_inputs(tools_span, {"hcp_id": hcp_id, "mode": mode, "action_hint": action_hint})
-                for event in _gather_tool_context(hcp_id, mode, action_hint):
-                    yield event
-                    if event["event"] == EVENT_TOOL_CALL_OUTPUT:
-                        tool_context[event["data"]["tool_name"]] = event["data"].get("output")
-                _set_span_outputs(tools_span, {"tool_context": _summarize_for_trace(tool_context, max_chars=3000)})
-        except Exception as exc:
-            _mark_span_error(request_span, exc)
-            error_payload = {
-                "run_id": run_id,
-                "error_code": "tool_call_failed",
-                "message": str(exc),
-            }
-            yield {"event": EVENT_RUN_FAILED, "data": error_payload}
-            return
+    if run_error is not None:
+        yield {"event": EVENT_RUN_FAILED, "data": run_error}
+        return
 
-        try:
-            parsed_output, raw_text = _generate_structured_output(hcp_id, mode, action_hint, tool_context)
-            for index, chunk in enumerate(_chunk_text(raw_text or json.dumps(parsed_output), size=80)):
-                yield {
-                    "event": EVENT_ASSISTANT_DELTA,
-                    "data": {"run_id": run_id, "mode": mode, "index": index, "delta": chunk},
-                }
+    for index, chunk in enumerate(_chunk_text(raw_text or json.dumps(parsed_output), size=80)):
+        yield {
+            "event": EVENT_ASSISTANT_DELTA,
+            "data": {"run_id": run_id, "mode": mode, "index": index, "delta": chunk},
+        }
 
-            _set_span_outputs(
-                request_span,
-                {
-                    "mode": mode,
-                    "output": _summarize_for_trace(parsed_output, max_chars=3000),
-                    "raw": _summarize_for_trace(raw_text, max_chars=2000),
-                },
-            )
-            yield {
-                "event": EVENT_FINAL_OUTPUT,
-                "data": {"run_id": run_id, "mode": mode, "output": parsed_output, "raw": raw_text},
-            }
-            yield {
-                "event": EVENT_RUN_COMPLETED,
-                "data": {"run_id": run_id, "mode": mode, "completed_at": _now_iso()},
-            }
-        except Exception as exc:
-            _mark_span_error(request_span, exc)
-            yield {
-                "event": EVENT_RUN_FAILED,
-                "data": {"run_id": run_id, "error_code": "generation_failed", "message": str(exc)},
-            }
+    yield {
+        "event": EVENT_FINAL_OUTPUT,
+        "data": {"run_id": run_id, "mode": mode, "output": parsed_output, "raw": raw_text},
+    }
+    yield {
+        "event": EVENT_RUN_COMPLETED,
+        "data": {"run_id": run_id, "mode": mode, "completed_at": _now_iso()},
+    }
 
 
 def run_agent(hcp_id: str, mode: GenerationMode, action_hint: str | None = None) -> Dict[str, Any]:
@@ -156,6 +123,62 @@ def run_agent(hcp_id: str, mode: GenerationMode, action_hint: str | None = None)
     if final_output is None:
         raise RuntimeError("No output was generated")
     return final_output
+
+
+def _run_generation_pipeline(
+    run_id: str, hcp_id: str, mode: GenerationMode, action_hint: str | None, started_at: str
+) -> tuple[list[Dict[str, Any]], Dict[str, Any], str, Dict[str, Any] | None]:
+    tool_events: list[Dict[str, Any]] = []
+    tool_context: Dict[str, Any] = {}
+
+    with _trace_span("nba_agent.generate", span_type="AGENT") as request_span:
+        _set_span_inputs(
+            request_span,
+            {
+                "run_id": run_id,
+                "hcp_id": hcp_id,
+                "mode": mode,
+                "action_hint": action_hint,
+                "started_at": started_at,
+            },
+        )
+
+        try:
+            with _trace_span("nba_agent.tools", span_type="CHAIN") as tools_span:
+                _set_span_inputs(tools_span, {"hcp_id": hcp_id, "mode": mode, "action_hint": action_hint})
+                for event in _gather_tool_context(hcp_id, mode, action_hint):
+                    tool_events.append(event)
+                    if event["event"] == EVENT_TOOL_CALL_OUTPUT:
+                        tool_context[event["data"]["tool_name"]] = event["data"].get("output")
+                _set_span_outputs(tools_span, {"tool_context": _summarize_for_trace(tool_context, max_chars=3000)})
+        except Exception as exc:
+            _mark_span_error(request_span, exc)
+            return (
+                tool_events,
+                {},
+                "",
+                {"run_id": run_id, "error_code": "tool_call_failed", "message": str(exc)},
+            )
+
+        try:
+            parsed_output, raw_text = _generate_structured_output(hcp_id, mode, action_hint, tool_context)
+            _set_span_outputs(
+                request_span,
+                {
+                    "mode": mode,
+                    "output": _summarize_for_trace(parsed_output, max_chars=3000),
+                    "raw": _summarize_for_trace(raw_text, max_chars=2000),
+                },
+            )
+            return tool_events, parsed_output, raw_text, None
+        except Exception as exc:
+            _mark_span_error(request_span, exc)
+            return (
+                tool_events,
+                {},
+                "",
+                {"run_id": run_id, "error_code": "generation_failed", "message": str(exc)},
+            )
 
 
 def _gather_tool_context(
@@ -405,25 +428,60 @@ def _configure_mlflow_tracing() -> None:
         return
 
     settings = get_settings()
+    _configure_mlflow_tracking_uri()
+    experiment_id = settings.experiment_id
+
     try:
-        mlflow.set_experiment(settings.experiment_name)
+        if experiment_id:
+            mlflow.set_experiment(experiment_id=experiment_id)
+        else:
+            experiment = mlflow.get_experiment_by_name(settings.experiment_name)
+            if experiment is None:
+                print(
+                    "MLflow experiment is missing and will not be auto-created in app runtime. "
+                    "Run setup_nba_data (or create it manually), then set NBA_MLFLOW_EXPERIMENT_ID."
+                )
+            else:
+                experiment_id = str(experiment.experiment_id)
+                mlflow.set_experiment(experiment_id=experiment_id)
     except Exception as exc:
-        print(f"Failed to set MLflow experiment '{settings.experiment_name}': {exc}")
+        print(
+            "Failed to resolve MLflow experiment "
+            f"(name='{settings.experiment_name}', id='{settings.experiment_id}'): {exc}"
+        )
 
     tracing_module = getattr(mlflow, "tracing", None)
     set_destination = getattr(tracing_module, "set_destination", None)
     if callable(set_destination):
-        try:
-            set_destination(experiment_name=settings.experiment_name)
-        except TypeError:
+        destination = _build_trace_destination(experiment_id)
+        if destination is not None:
             try:
-                set_destination(settings.experiment_name)
+                set_destination(destination)
             except Exception as exc:
                 print(f"Failed to set MLflow trace destination: {exc}")
-        except Exception as exc:
-            print(f"Failed to set MLflow trace destination: {exc}")
 
     _MLFLOW_TRACING_CONFIGURED = True
+
+
+def _configure_mlflow_tracking_uri() -> None:
+    if os.environ.get("MLFLOW_TRACKING_URI"):
+        return
+    if os.environ.get("DATABRICKS_HOST"):
+        try:
+            mlflow.set_tracking_uri("databricks")
+        except Exception as exc:
+            print(f"Failed to set MLflow tracking URI to databricks: {exc}")
+
+
+def _build_trace_destination(experiment_id: str | None) -> Any:
+    if not experiment_id:
+        return None
+    try:
+        from mlflow.entities.trace_location import MlflowExperimentLocation
+
+        return MlflowExperimentLocation(experiment_id=str(experiment_id))
+    except Exception:
+        return None
 
 
 @contextmanager
