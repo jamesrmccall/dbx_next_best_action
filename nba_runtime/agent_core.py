@@ -3,8 +3,9 @@ import os
 import time
 import uuid
 from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Dict, Generator
+from typing import Any, Callable, Dict, Generator
 
 import mlflow
 from databricks.sdk import WorkspaceClient
@@ -19,7 +20,7 @@ from nba_runtime.sql_tools import (
 )
 
 try:
-    from agents import Agent, Runner
+    from agents import Agent, Runner, function_tool
     try:
         from agents import set_default_openai_client
     except ImportError:  # pragma: no cover
@@ -29,6 +30,7 @@ except ImportError:  # pragma: no cover
     AGENTS_SDK_AVAILABLE = False
     Agent = None  # type: ignore[assignment]
     Runner = None  # type: ignore[assignment]
+    function_tool = None  # type: ignore[assignment]
     set_default_openai_client = None  # type: ignore[assignment]
 
 _OPENAI_CLIENT_CONFIGURED = False
@@ -53,20 +55,39 @@ CHAT_MESSAGES_ATTR = "mlflow.chat.messages"
 CHAT_TOOLS_ATTR = "mlflow.chat.tools"
 
 
+@dataclass(frozen=True)
+class _ToolSpec:
+    name: str
+    fn: Callable[[str], Dict[str, Any]]
+    description: str
+
+
+@dataclass
+class _AgentToolRuntime:
+    run_id: str
+    hcp_id: str
+    mode: GenerationMode
+    action_hint: str | None
+    emit_event: Callable[[Dict[str, Any]], None]
+    tool_context: Dict[str, Any] = field(default_factory=dict)
+
+
 def _instructions_for(mode: GenerationMode) -> str:
     if mode == "email":
         return (
             "You draft personalized emails for pharma sales reps. "
-            "Use the provided JSON context and return JSON with keys: subject, greeting, body, cta, closing."
+            "Call tools to gather live HCP context before responding. "
+            "Return strict JSON with keys: subject, greeting, body, cta, closing."
         )
     return (
         "You are an NBA assistant for pharma sales reps. "
-        "Use the provided JSON context and return JSON with keys: action, confidence, rationale, talking_points. "
+        "Call tools to gather live HCP context before responding. "
+        "Return strict JSON with keys: action, confidence, rationale, talking_points. "
         "Use 3-5 talking points."
     )
 
 
-def build_agent(mode: GenerationMode) -> Agent:
+def build_agent(mode: GenerationMode, tools: list[Any]) -> Agent:
     if not AGENTS_SDK_AVAILABLE or Agent is None:
         raise RuntimeError("OpenAI Agents SDK is not available.")
     settings = get_settings()
@@ -74,7 +95,7 @@ def build_agent(mode: GenerationMode) -> Agent:
         name=f"nba_agent_{mode}",
         instructions=_instructions_for(mode),
         model=settings.model,
-        tools=[],
+        tools=tools,
     )
 
 
@@ -138,7 +159,6 @@ def _run_generation_pipeline(
     run_id: str, hcp_id: str, mode: GenerationMode, action_hint: str | None, started_at: str
 ) -> tuple[list[Dict[str, Any]], Dict[str, Any], str, Dict[str, Any] | None]:
     tool_events: list[Dict[str, Any]] = []
-    tool_context: Dict[str, Any] = {}
 
     with _trace_span("nba_agent.generate", span_type=SPAN_TYPE_CHAIN) as request_span:
         _set_span_inputs(
@@ -153,30 +173,13 @@ def _run_generation_pipeline(
         )
 
         try:
-            with _trace_span("nba_agent.tools", span_type=SPAN_TYPE_CHAIN) as tools_span:
-                _set_span_inputs(tools_span, {"hcp_id": hcp_id, "mode": mode, "action_hint": action_hint})
-                for event in _gather_tool_context(hcp_id, mode, action_hint):
-                    tool_events.append(event)
-                    if event["event"] == EVENT_TOOL_CALL_OUTPUT:
-                        tool_context[event["data"]["tool_name"]] = event["data"].get("output")
-                _set_span_outputs(
-                    tools_span,
-                    {
-                        "tool_count": len(tool_context),
-                        "tool_names": sorted(tool_context.keys()),
-                    },
-                )
-        except Exception as exc:
-            _mark_span_error(request_span, exc)
-            return (
-                tool_events,
-                {},
-                "",
-                {"run_id": run_id, "error_code": "tool_call_failed", "message": str(exc)},
+            parsed_output, raw_text, _tool_context = _generate_structured_output(
+                run_id=run_id,
+                hcp_id=hcp_id,
+                mode=mode,
+                action_hint=action_hint,
+                emit_tool_event=tool_events.append,
             )
-
-        try:
-            parsed_output, raw_text = _generate_structured_output(hcp_id, mode, action_hint, tool_context)
             _set_span_outputs(
                 request_span,
                 parsed_output,
@@ -184,94 +187,188 @@ def _run_generation_pipeline(
             return tool_events, parsed_output, raw_text, None
         except Exception as exc:
             _mark_span_error(request_span, exc)
+            has_tool_error = any(
+                event.get("event") == EVENT_TOOL_CALL_COMPLETED
+                and isinstance(event.get("data"), dict)
+                and event["data"].get("status") == "error"
+                for event in tool_events
+            )
+            error_code = "tool_call_failed" if has_tool_error else "generation_failed"
             return (
                 tool_events,
                 {},
                 "",
-                {"run_id": run_id, "error_code": "generation_failed", "message": str(exc)},
+                {"run_id": run_id, "error_code": error_code, "message": str(exc)},
             )
 
 
-def _gather_tool_context(
-    hcp_id: str, mode: GenerationMode, action_hint: str | None
-) -> Generator[Dict[str, Any], None, None]:
-    tools = [
-        ("get_hcp_signals", ucf_hcp_signals),
-        ("get_hcp_segment", ucf_hcp_segment),
+def _select_tool_specs(mode: GenerationMode, action_hint: str | None) -> list[_ToolSpec]:
+    specs = [
+        _ToolSpec(
+            name="get_hcp_signals",
+            fn=ucf_hcp_signals,
+            description="Fetch recent HCP prescribing, channel engagement, and intent metrics.",
+        ),
+        _ToolSpec(
+            name="get_hcp_segment",
+            fn=ucf_hcp_segment,
+            description="Fetch the latest HCP segment classification.",
+        ),
     ]
     if mode == "nba":
-        tools.append(("get_next_best_action", ucf_next_best_action))
+        specs.append(
+            _ToolSpec(
+                name="get_next_best_action",
+                fn=ucf_next_best_action,
+                description="Fetch the existing next-best-action recommendation from analytics.",
+            )
+        )
     else:
-        tools.append(("get_email_personalization", ucf_email_personalization))
+        specs.append(
+            _ToolSpec(
+                name="get_email_personalization",
+                fn=ucf_email_personalization,
+                description="Fetch personalization fields for drafting an HCP email.",
+            )
+        )
         if not action_hint:
-            tools.append(("get_next_best_action", ucf_next_best_action))
+            specs.append(
+                _ToolSpec(
+                    name="get_next_best_action",
+                    fn=ucf_next_best_action,
+                    description="Fetch the existing next-best-action recommendation from analytics.",
+                )
+            )
+    return specs
 
-    for tool_name, tool_fn in tools:
-        tool_call_id = str(uuid.uuid4())
-        started_at = _now_iso()
-        start_perf = time.perf_counter()
-        args = {"hcp_id": hcp_id}
-        yield {
-            "event": EVENT_TOOL_CALL_STARTED,
-            "data": {
+
+def _build_runtime_tools(runtime: _AgentToolRuntime, specs: list[_ToolSpec]) -> list[Any]:
+    if function_tool is None:
+        return []
+
+    tools: list[Any] = []
+    for spec in specs:
+
+        def _make_tool(local_spec: _ToolSpec):
+            def _tool_impl() -> Dict[str, Any]:
+                return _invoke_runtime_tool(runtime, local_spec)
+
+            _tool_impl.__name__ = f"{local_spec.name}_tool"
+            _tool_impl.__doc__ = local_spec.description
+            return function_tool(
+                _tool_impl,
+                name_override=local_spec.name,
+                description_override=local_spec.description,
+            )
+
+        tools.append(_make_tool(spec))
+    return tools
+
+
+def _emit_tool_event(runtime: _AgentToolRuntime, event_name: str, data: Dict[str, Any]) -> None:
+    try:
+        runtime.emit_event({"event": event_name, "data": data})
+    except Exception:
+        pass
+
+
+def _invoke_runtime_tool(runtime: _AgentToolRuntime, spec: _ToolSpec) -> Dict[str, Any]:
+    tool_call_id = str(uuid.uuid4())
+    started_at = _now_iso()
+    start_perf = time.perf_counter()
+    args = {"hcp_id": runtime.hcp_id}
+    _emit_tool_event(
+        runtime,
+        EVENT_TOOL_CALL_STARTED,
+        {
+            "tool_call_id": tool_call_id,
+            "tool_name": spec.name,
+            "args": args,
+            "started_at": started_at,
+        },
+    )
+
+    with _trace_span(f"tool.{spec.name}", span_type=SPAN_TYPE_RETRIEVER) as tool_span:
+        _set_span_inputs(
+            tool_span,
+            {
                 "tool_call_id": tool_call_id,
-                "tool_name": tool_name,
+                "tool_name": spec.name,
                 "args": args,
-                "started_at": started_at,
             },
-        }
-        with _trace_span(f"tool.{tool_name}", span_type=SPAN_TYPE_RETRIEVER) as tool_span:
-            _set_span_inputs(
-                tool_span,
+        )
+        try:
+            output = spec.fn(runtime.hcp_id)
+        except Exception as exc:
+            _mark_span_error(tool_span, exc)
+            duration_ms = int((time.perf_counter() - start_perf) * 1000)
+            _emit_tool_event(
+                runtime,
+                EVENT_TOOL_CALL_COMPLETED,
                 {
                     "tool_call_id": tool_call_id,
-                    "tool_name": tool_name,
-                    "args": args,
+                    "tool_name": spec.name,
+                    "status": "error",
+                    "error_message": str(exc),
+                    "duration_ms": duration_ms,
+                    "completed_at": _now_iso(),
                 },
             )
-            try:
-                output = tool_fn(hcp_id)
-            except Exception as exc:
-                _mark_span_error(tool_span, exc)
-                duration_ms = int((time.perf_counter() - start_perf) * 1000)
-                yield {
-                    "event": EVENT_TOOL_CALL_COMPLETED,
-                    "data": {
-                        "tool_call_id": tool_call_id,
-                        "tool_name": tool_name,
-                        "status": "error",
-                        "error_message": str(exc),
-                        "duration_ms": duration_ms,
-                        "completed_at": _now_iso(),
-                    },
-                }
-                raise
-            _set_span_outputs(tool_span, _retriever_output(tool_name=tool_name, hcp_id=hcp_id, payload=output))
-        yield {
-            "event": EVENT_TOOL_CALL_OUTPUT,
-            "data": {
-                "tool_call_id": tool_call_id,
-                "tool_name": tool_name,
-                "output": output,
-            },
-        }
-        duration_ms = int((time.perf_counter() - start_perf) * 1000)
-        yield {
-            "event": EVENT_TOOL_CALL_COMPLETED,
-            "data": {
-                "tool_call_id": tool_call_id,
-                "tool_name": tool_name,
-                "status": "ok",
-                "duration_ms": duration_ms,
-                "completed_at": _now_iso(),
-            },
-        }
+            raise
+        _set_span_outputs(
+            tool_span,
+            _retriever_output(tool_name=spec.name, hcp_id=runtime.hcp_id, payload=output),
+        )
+
+    runtime.tool_context[spec.name] = output
+    _emit_tool_event(
+        runtime,
+        EVENT_TOOL_CALL_OUTPUT,
+        {
+            "tool_call_id": tool_call_id,
+            "tool_name": spec.name,
+            "output": output,
+        },
+    )
+    duration_ms = int((time.perf_counter() - start_perf) * 1000)
+    _emit_tool_event(
+        runtime,
+        EVENT_TOOL_CALL_COMPLETED,
+        {
+            "tool_call_id": tool_call_id,
+            "tool_name": spec.name,
+            "status": "ok",
+            "duration_ms": duration_ms,
+            "completed_at": _now_iso(),
+        },
+    )
+    return output
 
 
 def _generate_structured_output(
-    hcp_id: str, mode: GenerationMode, action_hint: str | None, tool_context: Dict[str, Any]
-) -> tuple[Dict[str, Any], str]:
-    raw_output = _run_model(hcp_id, mode, action_hint, tool_context)
+    run_id: str,
+    hcp_id: str,
+    mode: GenerationMode,
+    action_hint: str | None,
+    emit_tool_event: Callable[[Dict[str, Any]], None],
+) -> tuple[Dict[str, Any], str, Dict[str, Any]]:
+    with _trace_span("nba_agent.tools", span_type=SPAN_TYPE_CHAIN) as tools_span:
+        _set_span_inputs(tools_span, {"hcp_id": hcp_id, "mode": mode, "action_hint": action_hint})
+        raw_output, tool_context = _run_model(
+            run_id=run_id,
+            hcp_id=hcp_id,
+            mode=mode,
+            action_hint=action_hint,
+            emit_tool_event=emit_tool_event,
+        )
+        _set_span_outputs(
+            tools_span,
+            {
+                "tool_count": len(tool_context),
+                "tool_names": sorted(tool_context.keys()),
+            },
+        )
+
     with _trace_span("nba_agent.parse_output", span_type=SPAN_TYPE_PARSER) as parse_span:
         _set_span_inputs(
             parse_span,
@@ -293,17 +390,31 @@ def _generate_structured_output(
                 "parse_error": parsed.get("parse_error"),
             },
         )
-        return parsed, raw_text or ""
+        return parsed, raw_text or "", tool_context
 
 
 def _run_model(
-    hcp_id: str, mode: GenerationMode, action_hint: str | None, tool_context: Dict[str, Any]
-) -> Dict[str, Any] | str:
+    run_id: str,
+    hcp_id: str,
+    mode: GenerationMode,
+    action_hint: str | None,
+    emit_tool_event: Callable[[Dict[str, Any]], None],
+) -> tuple[Dict[str, Any] | str, Dict[str, Any]]:
     settings = get_settings()
     _configure_tracing()
-    prompt_payload = {"hcp_id": hcp_id, "mode": mode, "action_hint": action_hint, "context": tool_context}
+    runtime = _AgentToolRuntime(
+        run_id=run_id,
+        hcp_id=hcp_id,
+        mode=mode,
+        action_hint=action_hint,
+        emit_event=emit_tool_event,
+    )
+    tool_specs = _select_tool_specs(mode, action_hint)
+    runtime_tools = _build_runtime_tools(runtime, tool_specs)
+    prompt_payload = {"hcp_id": hcp_id, "mode": mode, "action_hint": action_hint}
     prompt = (
-        "Generate a JSON response from this payload. Do not use markdown fences.\n"
+        "Use the available tools to gather live context for this HCP, then generate JSON only "
+        "with no markdown fences.\n"
         f"{json.dumps(prompt_payload)}"
     )
     trace_messages = [
@@ -317,33 +428,36 @@ def _run_model(
                 "hcp_id": hcp_id,
                 "mode": mode,
                 "action_hint": action_hint,
-                "tool_context_keys": sorted(tool_context.keys()),
+                "available_tools": [spec.name for spec in tool_specs],
             },
         )
         _set_span_chat_messages(model_span, trace_messages)
-        _set_span_chat_tools(model_span, [])
+        _set_span_chat_tools(
+            model_span,
+            [{"type": "function", "function": {"name": spec.name}} for spec in tool_specs],
+        )
 
         if not AGENTS_SDK_AVAILABLE or Runner is None or not _configure_openai_client():
             if settings.allow_fallback:
-                fallback = _fallback_response(mode, action_hint, tool_context)
+                fallback = _fallback_response(mode, action_hint, runtime.tool_context)
                 _set_span_attributes(
                     model_span,
                     {"fallback_used": True, "fallback_reason": "model_client_not_configured"},
                 )
                 _set_span_outputs(model_span, _chat_completion_output(fallback))
-                return fallback
+                return fallback, dict(runtime.tool_context)
             error = RuntimeError("Model client is not configured. Configure serving endpoint and model auth.")
             _mark_span_error(model_span, error)
             raise error
 
         _set_span_attributes(model_span, {"fallback_used": False})
-        agent = build_agent(mode)
+        agent = build_agent(mode, runtime_tools)
 
         try:
             result = Runner.run_sync(agent, prompt)
         except Exception as exc:
             if settings.allow_fallback:
-                fallback = _fallback_response(mode, action_hint, tool_context)
+                fallback = _fallback_response(mode, action_hint, runtime.tool_context)
                 _set_span_attributes(
                     model_span,
                     {
@@ -353,26 +467,55 @@ def _run_model(
                     },
                 )
                 _set_span_outputs(model_span, _chat_completion_output(fallback))
-                return fallback
+                return fallback, dict(runtime.tool_context)
             error = RuntimeError(f"Model execution failed: {exc}")
             _mark_span_error(model_span, error)
             raise error from exc
 
+        required_tools = {spec.name for spec in tool_specs}
+        invoked_tools = set(runtime.tool_context.keys())
+        missing_tools = sorted(required_tools - invoked_tools)
+        _set_span_attributes(
+            model_span,
+            {
+                "tool_calls_expected": sorted(required_tools),
+                "tool_calls_observed": sorted(invoked_tools),
+            },
+        )
+        if missing_tools:
+            error = RuntimeError(
+                "Agent did not invoke required tools before generating output: "
+                + ", ".join(missing_tools)
+            )
+            _mark_span_error(model_span, error)
+            if settings.allow_fallback:
+                fallback = _fallback_response(mode, action_hint, runtime.tool_context)
+                _set_span_attributes(
+                    model_span,
+                    {
+                        "fallback_used": True,
+                        "fallback_reason": "required_tool_calls_missing",
+                    },
+                )
+                _set_span_outputs(model_span, _chat_completion_output(fallback))
+                return fallback, dict(runtime.tool_context)
+            raise error
+
         model_output = _extract_run_result_output(result)
         if isinstance(model_output, dict):
             _set_span_outputs(model_span, _chat_completion_output(model_output))
-            return model_output
+            return model_output, dict(runtime.tool_context)
 
         output_text = str(model_output)
         try:
             decoded = json.loads(output_text)
             if isinstance(decoded, dict):
                 _set_span_outputs(model_span, _chat_completion_output(decoded))
-                return decoded
+                return decoded, dict(runtime.tool_context)
         except json.JSONDecodeError:
             pass
         _set_span_outputs(model_span, _chat_completion_output(output_text))
-        return output_text
+        return output_text, dict(runtime.tool_context)
 
 
 def _fallback_response(
