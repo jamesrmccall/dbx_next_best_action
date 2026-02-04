@@ -402,12 +402,18 @@ def _run_model(
 ) -> tuple[Dict[str, Any] | str, Dict[str, Any]]:
     settings = get_settings()
     _configure_tracing()
+    tool_events_for_trace: list[Dict[str, Any]] = []
+
+    def _emit_tool_event_with_trace(event: Dict[str, Any]) -> None:
+        tool_events_for_trace.append(event)
+        emit_tool_event(event)
+
     runtime = _AgentToolRuntime(
         run_id=run_id,
         hcp_id=hcp_id,
         mode=mode,
         action_hint=action_hint,
-        emit_event=emit_tool_event,
+        emit_event=_emit_tool_event_with_trace,
     )
     tool_specs = _select_tool_specs(mode, action_hint)
     runtime_tools = _build_runtime_tools(runtime, tool_specs)
@@ -437,9 +443,20 @@ def _run_model(
             [{"type": "function", "function": {"name": spec.name}} for spec in tool_specs],
         )
 
+        def _set_model_chat_messages(final_output: Any) -> None:
+            _set_span_chat_messages(
+                model_span,
+                _compose_chat_messages_for_trace(
+                    base_messages=trace_messages,
+                    tool_events=tool_events_for_trace,
+                    assistant_output=final_output,
+                ),
+            )
+
         if not AGENTS_SDK_AVAILABLE or Runner is None or not _configure_openai_client():
             if settings.allow_fallback:
                 fallback = _fallback_response(mode, action_hint, runtime.tool_context)
+                _set_model_chat_messages(fallback)
                 _set_span_attributes(
                     model_span,
                     {"fallback_used": True, "fallback_reason": "model_client_not_configured"},
@@ -458,6 +475,7 @@ def _run_model(
         except Exception as exc:
             if settings.allow_fallback:
                 fallback = _fallback_response(mode, action_hint, runtime.tool_context)
+                _set_model_chat_messages(fallback)
                 _set_span_attributes(
                     model_span,
                     {
@@ -490,6 +508,7 @@ def _run_model(
             _mark_span_error(model_span, error)
             if settings.allow_fallback:
                 fallback = _fallback_response(mode, action_hint, runtime.tool_context)
+                _set_model_chat_messages(fallback)
                 _set_span_attributes(
                     model_span,
                     {
@@ -503,6 +522,7 @@ def _run_model(
 
         model_output = _extract_run_result_output(result)
         if isinstance(model_output, dict):
+            _set_model_chat_messages(model_output)
             _set_span_outputs(model_span, _chat_completion_output(model_output))
             return model_output, dict(runtime.tool_context)
 
@@ -510,10 +530,12 @@ def _run_model(
         try:
             decoded = json.loads(output_text)
             if isinstance(decoded, dict):
+                _set_model_chat_messages(decoded)
                 _set_span_outputs(model_span, _chat_completion_output(decoded))
                 return decoded, dict(runtime.tool_context)
         except json.JSONDecodeError:
             pass
+        _set_model_chat_messages(output_text)
         _set_span_outputs(model_span, _chat_completion_output(output_text))
         return output_text, dict(runtime.tool_context)
 
@@ -690,6 +712,7 @@ def _build_trace_destination(experiment_id: str | None) -> Any:
 @contextmanager
 def _trace_span(name: str, span_type: str | None = None):
     with _start_span_context(name=name, span_type=span_type) as span:
+        _set_span_type(span, span_type)
         yield span
 
 
@@ -756,8 +779,14 @@ def _set_span_chat_messages(span: Any, messages: Any) -> None:
     helper = getattr(tracing_module, "set_span_chat_messages", None)
     if callable(helper):
         try:
-            helper(messages)
+            helper(span, messages)
             return
+        except TypeError:
+            try:
+                helper(messages)
+                return
+            except Exception:
+                pass
         except Exception:
             pass
     _set_span_attribute_raw(span, CHAT_MESSAGES_ATTR, messages)
@@ -770,11 +799,25 @@ def _set_span_chat_tools(span: Any, tools: Any) -> None:
     helper = getattr(tracing_module, "set_span_chat_tools", None)
     if callable(helper):
         try:
-            helper(tools)
+            helper(span, tools)
             return
+        except TypeError:
+            try:
+                helper(tools)
+                return
+            except Exception:
+                pass
         except Exception:
             pass
     _set_span_attribute_raw(span, CHAT_TOOLS_ATTR, tools)
+
+
+def _set_span_type(span: Any, span_type: str | None) -> None:
+    if span is None or not span_type:
+        return
+    if _call_method(span, "set_span_type", span_type):
+        return
+    _set_span_attribute_raw(span, "mlflow.spanType", span_type)
 
 
 def _set_span_attribute_raw(span: Any, key: str, value: Any) -> None:
@@ -801,6 +844,82 @@ def _set_span_attributes(span: Any, attributes: Dict[str, Any]) -> None:
         if _call_method(span, "set_attribute", key, value):
             continue
         _call_method(span, "set_tag", key, value)
+
+
+def _compose_chat_messages_for_trace(
+    base_messages: list[Dict[str, Any]],
+    tool_events: list[Dict[str, Any]],
+    assistant_output: Any,
+) -> list[Dict[str, Any]]:
+    messages: list[Dict[str, Any]] = [dict(message) for message in base_messages]
+
+    for event in tool_events:
+        if not isinstance(event, dict):
+            continue
+        event_name = event.get("event")
+        data = event.get("data")
+        if not isinstance(data, dict):
+            continue
+
+        tool_name = data.get("tool_name")
+        tool_call_id = data.get("tool_call_id")
+        if event_name == EVENT_TOOL_CALL_STARTED and isinstance(tool_name, str):
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": str(tool_call_id or f"tool_call_{len(messages)}"),
+                            "type": "function",
+                            "function": {
+                                "name": tool_name,
+                                "arguments": _to_chat_content(data.get("args"), max_chars=1200),
+                            },
+                        }
+                    ],
+                }
+            )
+            continue
+
+        if event_name == EVENT_TOOL_CALL_OUTPUT:
+            tool_message: Dict[str, Any] = {
+                "role": "tool",
+                "content": _to_chat_content(data.get("output"), max_chars=2500),
+            }
+            if isinstance(tool_call_id, str):
+                tool_message["tool_call_id"] = tool_call_id
+            if isinstance(tool_name, str):
+                tool_message["name"] = tool_name
+            messages.append(tool_message)
+            continue
+
+        if event_name == EVENT_TOOL_CALL_COMPLETED and data.get("status") == "error":
+            tool_message = {
+                "role": "tool",
+                "content": _to_chat_content(
+                    {"error": data.get("error_message") or "Tool call failed"},
+                    max_chars=1200,
+                ),
+            }
+            if isinstance(tool_call_id, str):
+                tool_message["tool_call_id"] = tool_call_id
+            if isinstance(tool_name, str):
+                tool_message["name"] = tool_name
+            messages.append(tool_message)
+
+    messages.append({"role": "assistant", "content": _to_chat_content(assistant_output, max_chars=3000)})
+    return messages
+
+
+def _to_chat_content(value: Any, *, max_chars: int) -> str:
+    if isinstance(value, str):
+        return _truncate_text(value, max_chars=max_chars)
+    try:
+        text = json.dumps(value, ensure_ascii=True, default=str)
+    except Exception:
+        text = str(value)
+    return _truncate_text(text, max_chars=max_chars)
 
 
 def _mark_span_error(span: Any, exc: Exception) -> None:
@@ -882,7 +1001,7 @@ def _coerce_result_payload(value: Any) -> Dict[str, Any] | str | None:
         return None
 
 
-def _retriever_output(tool_name: str, hcp_id: str, payload: Any) -> list[Dict[str, Any]]:
+def _retriever_output(tool_name: str, hcp_id: str, payload: Any) -> list[Any]:
     if isinstance(payload, str):
         page_content = payload
     else:
@@ -891,13 +1010,14 @@ def _retriever_output(tool_name: str, hcp_id: str, payload: Any) -> list[Dict[st
         except Exception:
             page_content = str(payload)
 
-    return [
-        {
-            "id": f"{tool_name}:{hcp_id}",
-            "page_content": _truncate_text(page_content, max_chars=3500),
-            "metadata": {"tool_name": tool_name, "hcp_id": hcp_id},
-        }
-    ]
+    content = _truncate_text(page_content, max_chars=3500)
+    metadata = {"tool_name": tool_name, "hcp_id": hcp_id}
+    try:
+        from mlflow.entities import Document
+
+        return [Document(id=f"{tool_name}:{hcp_id}", page_content=content, metadata=metadata)]
+    except Exception:
+        return [{"id": f"{tool_name}:{hcp_id}", "page_content": content, "metadata": metadata}]
 
 
 def _chat_completion_output(payload: Any) -> Dict[str, Any]:
