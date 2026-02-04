@@ -51,6 +51,8 @@ export default function App() {
   const [runEvents, setRunEvents] = useState<RunEvent[]>([]);
   const [assistantText, setAssistantText] = useState("");
   const [runError, setRunError] = useState<string | null>(null);
+  const [finalOutputPayload, setFinalOutputPayload] = useState<Record<string, unknown> | null>(null);
+  const [finalOutputRaw, setFinalOutputRaw] = useState<string | null>(null);
 
   const ready = isHealthy(health);
 
@@ -89,6 +91,8 @@ export default function App() {
         });
         setNba(null);
         setEmail(null);
+        setFinalOutputPayload(null);
+        setFinalOutputRaw(null);
       })
       .catch((err) => {
         setContacts([]);
@@ -124,6 +128,8 @@ export default function App() {
     setRunEvents([]);
     setAssistantText("");
     setRunError(null);
+    setFinalOutputPayload(null);
+    setFinalOutputRaw(null);
     setError(null);
 
     try {
@@ -145,8 +151,11 @@ export default function App() {
             }
 
             if (event.event === "final_output") {
-              const output = (event.data.output || {}) as Record<string, unknown>;
-              if (event.data.mode === "email") {
+              const finalData = event.data;
+              const output = finalData.output || {};
+              setFinalOutputPayload(output);
+              setFinalOutputRaw(finalData.raw || null);
+              if (finalData.mode === "email") {
                 setEmail(output as EmailResponse);
               } else {
                 setNba(output as NbaResponse);
@@ -174,20 +183,6 @@ export default function App() {
 
   return (
     <div className="shell">
-      <aside className="sidebar">
-        <div className="brand">
-          <span className="brand-mark">NBA</span>
-          <span>Sales Cockpit</span>
-        </div>
-        <nav className="nav">
-          <button className="nav-item active">Home</button>
-          <button className="nav-item">My Contacts</button>
-          <button className="nav-item">Signals</button>
-          <button className="nav-item">Sequences</button>
-          <button className="nav-item">Notes</button>
-        </nav>
-      </aside>
-
       <div className="app">
         <header className="topbar">
           <div className="search">
@@ -274,6 +269,10 @@ export default function App() {
                       onClick={() => {
                         setSelected(hcp);
                         setSignals(null);
+                        setNba(null);
+                        setEmail(null);
+                        setFinalOutputPayload(null);
+                        setFinalOutputRaw(null);
                       }}
                     >
                       <div>
@@ -429,6 +428,8 @@ export default function App() {
             assistantText={assistantText}
             nba={nba}
             email={email}
+            finalOutputPayload={finalOutputPayload}
+            finalOutputRaw={finalOutputRaw}
             onClose={() => setPanelOpen(false)}
           />
         </section>

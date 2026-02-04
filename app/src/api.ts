@@ -70,9 +70,11 @@ export type ApiError = {
 
 export type GenerateRequest = {
   hcp_id: string;
-  mode: "nba" | "email";
+  mode: GenerationMode;
   action_hint?: string;
 };
+
+export type GenerationMode = "nba" | "email";
 
 export type RunEventType =
   | "run_started"
@@ -84,10 +86,57 @@ export type RunEventType =
   | "run_failed"
   | "run_completed";
 
-export type RunEvent = {
-  event: RunEventType;
-  data: Record<string, unknown>;
+export type FinalOutputEventData = {
+  run_id?: string;
+  mode: GenerationMode;
+  output: Record<string, unknown>;
+  raw?: string;
 };
+
+type RunEventDataMap = {
+  run_started: {
+    run_id?: string;
+    hcp_id?: string;
+    mode?: GenerationMode;
+    started_at?: string;
+  };
+  tool_call_started: {
+    tool_name?: string;
+    args?: Record<string, unknown>;
+  };
+  tool_call_output: {
+    tool_name?: string;
+    output?: unknown;
+  };
+  tool_call_completed: {
+    tool_name?: string;
+    status?: string;
+  };
+  assistant_delta: {
+    run_id?: string;
+    mode?: GenerationMode;
+    index?: number;
+    delta?: string;
+  };
+  final_output: FinalOutputEventData;
+  run_failed: {
+    run_id?: string;
+    error_code?: string;
+    message?: string;
+  };
+  run_completed: {
+    run_id?: string;
+    mode?: GenerationMode;
+    completed_at?: string;
+  };
+};
+
+export type RunEvent = {
+  [K in RunEventType]: {
+    event: K;
+    data: RunEventDataMap[K];
+  };
+}[RunEventType];
 
 type StreamHandlers = {
   onEvent: (event: RunEvent) => void;
@@ -179,8 +228,10 @@ function parseSseBlock(block: string): RunEvent | null {
   const dataLines: string[] = [];
   for (const line of block.split("\n")) {
     if (line.startsWith("event:")) {
-      const value = line.slice("event:".length).trim() as RunEventType;
-      eventName = value;
+      const value = line.slice("event:".length).trim();
+      if (isRunEventType(value)) {
+        eventName = value;
+      }
     } else if (line.startsWith("data:")) {
       dataLines.push(line.slice("data:".length).trim());
     }
@@ -189,11 +240,25 @@ function parseSseBlock(block: string): RunEvent | null {
   if (!eventName) return null;
   const raw = dataLines.join("\n");
   try {
-    const data = JSON.parse(raw) as Record<string, unknown>;
-    return { event: eventName, data };
+    const parsed = JSON.parse(raw);
+    const data = parsed && typeof parsed === "object" ? parsed : { raw: String(parsed) };
+    return { event: eventName, data: data as RunEventDataMap[typeof eventName] };
   } catch {
-    return { event: eventName, data: { raw } };
+    return { event: eventName, data: { raw } as RunEventDataMap[typeof eventName] };
   }
+}
+
+function isRunEventType(value: string): value is RunEventType {
+  return (
+    value === "run_started" ||
+    value === "tool_call_started" ||
+    value === "tool_call_output" ||
+    value === "tool_call_completed" ||
+    value === "assistant_delta" ||
+    value === "final_output" ||
+    value === "run_failed" ||
+    value === "run_completed"
+  );
 }
 
 async function requestJson<T>(url: string): Promise<T> {
