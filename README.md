@@ -100,6 +100,7 @@ Streaming generation endpoint:
 
 - `POST /api/generate/stream` (SSE) accepts `{ "hcp_id": "HCP-00001", "mode": "nba|email", "action_hint": "optional" }`.
 - Event sequence includes `run_started`, tool-call events, `assistant_delta`, `final_output`, and terminal run events.
+- Each NBA/email request is also traced to MLflow (`NBA_MLFLOW_EXPERIMENT`) with structured spans for request, tools, model call, and output parsing.
 
 Example `/invocations` payload:
 
@@ -126,6 +127,7 @@ Environment variables used by agent code:
 - `NBA_CATALOG` (default: `main`)
 - `NBA_SCHEMA` (default: `nba_demo`)
 - `NBA_MODEL` (defaults to `SERVING_ENDPOINT` if present)
+- `NBA_MLFLOW_EXPERIMENT` (default: `/Shared/nba-demo`)
 
 For OpenAI Agents SDK, ensure the OpenAI-compatible client is configured to point at the
 Databricks serving endpoint. If you use `databricks-openai`, set the endpoint and auth according
@@ -143,3 +145,13 @@ to the workspace setup.
 ## Notes
 
 This demo uses fully synthetic data and is intended for internal enablement or demo purposes only.
+
+## Verify MLflow Tracing
+
+1. Call either `/api/nba?hcp_id=HCP-00001` or `/api/email?hcp_id=HCP-00001`.
+2. Open the MLflow experiment configured by `NBA_MLFLOW_EXPERIMENT`.
+3. Confirm a trace appears for each request with child spans for:
+   - `nba_agent.generate` (root request span)
+   - `nba_agent.tools` and individual `tool.*` spans
+   - `nba_agent.model`
+   - `nba_agent.parse_output`
