@@ -153,7 +153,7 @@ This demo uses fully synthetic data and is intended for internal enablement or d
 ## Verify MLflow Tracing
 
 1. Call either `/api/nba?hcp_id=HCP-00001` or `/api/email?hcp_id=HCP-00001`.
-2. Open the MLflow experiment configured by `NBA_MLFLOW_EXPERIMENT` (or set `NBA_MLFLOW_EXPERIMENT_ID` in app settings).
+2. Open the MLflow experiment configured by `NBA_MLFLOW_EXPERIMENT`.
 3. Confirm a trace appears for each request with child spans for:
    - `nba_agent.generate` (root request span)
    - `nba_agent.tools` and individual `tool.*` spans
