@@ -1,6 +1,7 @@
 import json
 import os
 import uuid
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from typing import Any, Dict, Generator
 
@@ -31,6 +32,7 @@ except ImportError:  # pragma: no cover
 
 _OPENAI_CLIENT_CONFIGURED = False
 _TRACING_CONFIGURED = False
+_MLFLOW_TRACING_CONFIGURED = False
 
 EVENT_RUN_STARTED = "run_started"
 EVENT_TOOL_CALL_STARTED = "tool_call_started"
@@ -72,45 +74,38 @@ def generate_stream(
 ) -> Generator[Dict[str, Any], None, None]:
     run_id = str(uuid.uuid4())
     started_at = _now_iso()
-
+    _configure_mlflow_tracing()
     yield {"event": EVENT_RUN_STARTED, "data": {"run_id": run_id, "hcp_id": hcp_id, "mode": mode, "started_at": started_at}}
 
-    tool_context: Dict[str, Any] = {}
-    try:
-        for event in _gather_tool_context(hcp_id, mode, action_hint):
-            yield event
-            if event["event"] == EVENT_TOOL_CALL_OUTPUT:
-                tool_context[event["data"]["tool_name"]] = event["data"].get("output")
-    except Exception as exc:
-        error_payload = {
-            "run_id": run_id,
-            "error_code": "tool_call_failed",
-            "message": str(exc),
-        }
-        yield {"event": EVENT_RUN_FAILED, "data": error_payload}
+    tool_events, parsed_output, raw_text, run_error = _run_generation_pipeline(
+        run_id=run_id,
+        hcp_id=hcp_id,
+        mode=mode,
+        action_hint=action_hint,
+        started_at=started_at,
+    )
+
+    for event in tool_events:
+        yield event
+
+    if run_error is not None:
+        yield {"event": EVENT_RUN_FAILED, "data": run_error}
         return
 
-    try:
-        parsed_output, raw_text = _generate_structured_output(hcp_id, mode, action_hint, tool_context)
-        for index, chunk in enumerate(_chunk_text(raw_text or json.dumps(parsed_output), size=80)):
-            yield {
-                "event": EVENT_ASSISTANT_DELTA,
-                "data": {"run_id": run_id, "mode": mode, "index": index, "delta": chunk},
-            }
+    for index, chunk in enumerate(_chunk_text(raw_text or json.dumps(parsed_output), size=80)):
+        yield {
+            "event": EVENT_ASSISTANT_DELTA,
+            "data": {"run_id": run_id, "mode": mode, "index": index, "delta": chunk},
+        }
 
-        yield {
-            "event": EVENT_FINAL_OUTPUT,
-            "data": {"run_id": run_id, "mode": mode, "output": parsed_output, "raw": raw_text},
-        }
-        yield {
-            "event": EVENT_RUN_COMPLETED,
-            "data": {"run_id": run_id, "mode": mode, "completed_at": _now_iso()},
-        }
-    except Exception as exc:
-        yield {
-            "event": EVENT_RUN_FAILED,
-            "data": {"run_id": run_id, "error_code": "generation_failed", "message": str(exc)},
-        }
+    yield {
+        "event": EVENT_FINAL_OUTPUT,
+        "data": {"run_id": run_id, "mode": mode, "output": parsed_output, "raw": raw_text},
+    }
+    yield {
+        "event": EVENT_RUN_COMPLETED,
+        "data": {"run_id": run_id, "mode": mode, "completed_at": _now_iso()},
+    }
 
 
 def run_agent(hcp_id: str, mode: GenerationMode, action_hint: str | None = None) -> Dict[str, Any]:
@@ -128,6 +123,62 @@ def run_agent(hcp_id: str, mode: GenerationMode, action_hint: str | None = None)
     if final_output is None:
         raise RuntimeError("No output was generated")
     return final_output
+
+
+def _run_generation_pipeline(
+    run_id: str, hcp_id: str, mode: GenerationMode, action_hint: str | None, started_at: str
+) -> tuple[list[Dict[str, Any]], Dict[str, Any], str, Dict[str, Any] | None]:
+    tool_events: list[Dict[str, Any]] = []
+    tool_context: Dict[str, Any] = {}
+
+    with _trace_span("nba_agent.generate", span_type="AGENT") as request_span:
+        _set_span_inputs(
+            request_span,
+            {
+                "run_id": run_id,
+                "hcp_id": hcp_id,
+                "mode": mode,
+                "action_hint": action_hint,
+                "started_at": started_at,
+            },
+        )
+
+        try:
+            with _trace_span("nba_agent.tools", span_type="CHAIN") as tools_span:
+                _set_span_inputs(tools_span, {"hcp_id": hcp_id, "mode": mode, "action_hint": action_hint})
+                for event in _gather_tool_context(hcp_id, mode, action_hint):
+                    tool_events.append(event)
+                    if event["event"] == EVENT_TOOL_CALL_OUTPUT:
+                        tool_context[event["data"]["tool_name"]] = event["data"].get("output")
+                _set_span_outputs(tools_span, {"tool_context": _summarize_for_trace(tool_context, max_chars=3000)})
+        except Exception as exc:
+            _mark_span_error(request_span, exc)
+            return (
+                tool_events,
+                {},
+                "",
+                {"run_id": run_id, "error_code": "tool_call_failed", "message": str(exc)},
+            )
+
+        try:
+            parsed_output, raw_text = _generate_structured_output(hcp_id, mode, action_hint, tool_context)
+            _set_span_outputs(
+                request_span,
+                {
+                    "mode": mode,
+                    "output": _summarize_for_trace(parsed_output, max_chars=3000),
+                    "raw": _summarize_for_trace(raw_text, max_chars=2000),
+                },
+            )
+            return tool_events, parsed_output, raw_text, None
+        except Exception as exc:
+            _mark_span_error(request_span, exc)
+            return (
+                tool_events,
+                {},
+                "",
+                {"run_id": run_id, "error_code": "generation_failed", "message": str(exc)},
+            )
 
 
 def _gather_tool_context(
@@ -149,7 +200,14 @@ def _gather_tool_context(
             "event": EVENT_TOOL_CALL_STARTED,
             "data": {"tool_name": tool_name, "args": {"hcp_id": hcp_id}},
         }
-        output = tool_fn(hcp_id)
+        with _trace_span(f"tool.{tool_name}", span_type="TOOL") as tool_span:
+            _set_span_inputs(tool_span, {"tool_name": tool_name, "args": {"hcp_id": hcp_id}})
+            try:
+                output = tool_fn(hcp_id)
+            except Exception as exc:
+                _mark_span_error(tool_span, exc)
+                raise
+            _set_span_outputs(tool_span, {"output": _summarize_for_trace(output, max_chars=2000)})
         yield {
             "event": EVENT_TOOL_CALL_OUTPUT,
             "data": {"tool_name": tool_name, "output": output},
@@ -163,12 +221,29 @@ def _gather_tool_context(
 def _generate_structured_output(
     hcp_id: str, mode: GenerationMode, action_hint: str | None, tool_context: Dict[str, Any]
 ) -> tuple[Dict[str, Any], str]:
-    settings = get_settings()
-    mlflow.set_experiment(settings.experiment_name)
-
     raw_output = _run_model(hcp_id, mode, action_hint, tool_context)
-    parsed, raw_text = parse_generation_output(mode, raw_output)
-    return parsed, raw_text or ""
+    with _trace_span("nba_agent.parse_output", span_type="PARSER") as parse_span:
+        _set_span_inputs(
+            parse_span,
+            {
+                "mode": mode,
+                "raw_output": _summarize_for_trace(raw_output, max_chars=3000),
+            },
+        )
+        try:
+            parsed, raw_text = parse_generation_output(mode, raw_output)
+        except Exception as exc:
+            _mark_span_error(parse_span, exc)
+            raise
+        _set_span_outputs(
+            parse_span,
+            {
+                "mode": mode,
+                "parsed_output": _summarize_for_trace(parsed, max_chars=3000),
+                "parse_error": parsed.get("parse_error"),
+            },
+        )
+        return parsed, raw_text or ""
 
 
 def _run_model(
@@ -176,34 +251,68 @@ def _run_model(
 ) -> Dict[str, Any] | str:
     settings = get_settings()
     _configure_tracing()
+    with _trace_span("nba_agent.model", span_type="LLM") as model_span:
+        _set_span_inputs(
+            model_span,
+            {
+                "hcp_id": hcp_id,
+                "mode": mode,
+                "action_hint": action_hint,
+                "tool_context_keys": sorted(tool_context.keys()),
+                "tool_context": _summarize_for_trace(tool_context, max_chars=2500),
+            },
+        )
 
-    if not AGENTS_SDK_AVAILABLE or Runner is None or not _configure_openai_client():
-        if settings.allow_fallback:
-            return _fallback_response(mode, action_hint, tool_context)
-        raise RuntimeError("Model client is not configured. Configure serving endpoint and model auth.")
+        if not AGENTS_SDK_AVAILABLE or Runner is None or not _configure_openai_client():
+            if settings.allow_fallback:
+                fallback = _fallback_response(mode, action_hint, tool_context)
+                _set_span_attributes(
+                    model_span,
+                    {"fallback_used": True, "fallback_reason": "model_client_not_configured"},
+                )
+                _set_span_outputs(model_span, {"output": _summarize_for_trace(fallback, max_chars=2500)})
+                return fallback
+            error = RuntimeError("Model client is not configured. Configure serving endpoint and model auth.")
+            _mark_span_error(model_span, error)
+            raise error
 
-    agent = build_agent(mode)
-    prompt_payload = {"hcp_id": hcp_id, "mode": mode, "action_hint": action_hint, "context": tool_context}
-    prompt = (
-        "Generate a JSON response from this payload. Do not use markdown fences.\n"
-        f"{json.dumps(prompt_payload)}"
-    )
+        _set_span_attributes(model_span, {"fallback_used": False})
+        agent = build_agent(mode)
+        prompt_payload = {"hcp_id": hcp_id, "mode": mode, "action_hint": action_hint, "context": tool_context}
+        prompt = (
+            "Generate a JSON response from this payload. Do not use markdown fences.\n"
+            f"{json.dumps(prompt_payload)}"
+        )
 
-    try:
-        result = Runner.run_sync(agent, prompt)
-    except Exception as exc:
-        if settings.allow_fallback:
-            return _fallback_response(mode, action_hint, tool_context)
-        raise RuntimeError(f"Model execution failed: {exc}") from exc
+        try:
+            result = Runner.run_sync(agent, prompt)
+        except Exception as exc:
+            if settings.allow_fallback:
+                fallback = _fallback_response(mode, action_hint, tool_context)
+                _set_span_attributes(
+                    model_span,
+                    {
+                        "fallback_used": True,
+                        "fallback_reason": "model_execution_failed",
+                        "fallback_trigger_error": str(exc),
+                    },
+                )
+                _set_span_outputs(model_span, {"output": _summarize_for_trace(fallback, max_chars=2500)})
+                return fallback
+            error = RuntimeError(f"Model execution failed: {exc}")
+            _mark_span_error(model_span, error)
+            raise error from exc
 
-    output_text = result.output_text if hasattr(result, "output_text") else str(result)
-    try:
-        decoded = json.loads(output_text)
-        if isinstance(decoded, dict):
-            return decoded
-    except json.JSONDecodeError:
-        pass
-    return output_text
+        output_text = result.output_text if hasattr(result, "output_text") else str(result)
+        try:
+            decoded = json.loads(output_text)
+            if isinstance(decoded, dict):
+                _set_span_outputs(model_span, {"output": _summarize_for_trace(decoded, max_chars=2500)})
+                return decoded
+        except json.JSONDecodeError:
+            pass
+        _set_span_outputs(model_span, {"output": _summarize_for_trace(output_text, max_chars=2500)})
+        return output_text
 
 
 def _fallback_response(
@@ -311,6 +420,213 @@ def _configure_tracing() -> None:
         print("OpenAI Agents tracing enabled in app runtime.")
 
     _TRACING_CONFIGURED = True
+
+
+def _configure_mlflow_tracing() -> None:
+    global _MLFLOW_TRACING_CONFIGURED
+    if _MLFLOW_TRACING_CONFIGURED:
+        return
+
+    settings = get_settings()
+    _configure_mlflow_tracking_uri()
+    experiment_id = settings.experiment_id
+
+    try:
+        if experiment_id:
+            mlflow.set_experiment(experiment_id=experiment_id)
+        else:
+            experiment = mlflow.get_experiment_by_name(settings.experiment_name)
+            if experiment is None:
+                print(
+                    "MLflow experiment is missing and will not be auto-created in app runtime. "
+                    "Run setup_nba_data (or create it manually), then set NBA_MLFLOW_EXPERIMENT_ID."
+                )
+            else:
+                experiment_id = str(experiment.experiment_id)
+                mlflow.set_experiment(experiment_id=experiment_id)
+    except Exception as exc:
+        print(
+            "Failed to resolve MLflow experiment "
+            f"(name='{settings.experiment_name}', id='{settings.experiment_id}'): {exc}"
+        )
+
+    tracing_module = getattr(mlflow, "tracing", None)
+    set_destination = getattr(tracing_module, "set_destination", None)
+    if callable(set_destination):
+        destination = _build_trace_destination(experiment_id)
+        if destination is not None:
+            try:
+                set_destination(destination)
+            except Exception as exc:
+                print(f"Failed to set MLflow trace destination: {exc}")
+
+    _MLFLOW_TRACING_CONFIGURED = True
+
+
+def _configure_mlflow_tracking_uri() -> None:
+    if os.environ.get("MLFLOW_TRACKING_URI"):
+        return
+    if os.environ.get("DATABRICKS_HOST"):
+        try:
+            mlflow.set_tracking_uri("databricks")
+        except Exception as exc:
+            print(f"Failed to set MLflow tracking URI to databricks: {exc}")
+
+
+def _build_trace_destination(experiment_id: str | None) -> Any:
+    if not experiment_id:
+        return None
+    try:
+        from mlflow.entities.trace_location import MlflowExperimentLocation
+
+        return MlflowExperimentLocation(experiment_id=str(experiment_id))
+    except Exception:
+        return None
+
+
+@contextmanager
+def _trace_span(name: str, span_type: str | None = None):
+    with _start_span_context(name=name, span_type=span_type) as span:
+        yield span
+
+
+def _start_span_context(name: str, span_type: str | None):
+    start_span = getattr(mlflow, "start_span", None)
+    if not callable(start_span):
+        tracing_module = getattr(mlflow, "tracing", None)
+        start_span = getattr(tracing_module, "start_span", None)
+    if not callable(start_span):
+        return nullcontext(None)
+
+    kwargs: Dict[str, Any] = {"name": name}
+    if span_type:
+        kwargs["span_type"] = span_type
+
+    try:
+        span_ctx = start_span(**kwargs)
+    except Exception:
+        try:
+            span_ctx = start_span(name=name)
+        except TypeError:
+            try:
+                span_ctx = start_span(name)
+            except Exception:
+                return nullcontext(None)
+        except Exception:
+            return nullcontext(None)
+
+    if hasattr(span_ctx, "__enter__") and hasattr(span_ctx, "__exit__"):
+        return span_ctx
+
+    @contextmanager
+    def _single_span():
+        try:
+            yield span_ctx
+        finally:
+            _call_method(span_ctx, "end")
+
+    return _single_span()
+
+
+def _set_span_inputs(span: Any, payload: Any) -> None:
+    if span is None:
+        return
+    safe_payload = _summarize_for_trace(payload, max_chars=4000)
+    if _call_method(span, "set_inputs", safe_payload):
+        return
+    _call_method(span, "set_input", safe_payload)
+
+
+def _set_span_outputs(span: Any, payload: Any) -> None:
+    if span is None:
+        return
+    safe_payload = _summarize_for_trace(payload, max_chars=4000)
+    if _call_method(span, "set_outputs", safe_payload):
+        return
+    _call_method(span, "set_output", safe_payload)
+
+
+def _set_span_attributes(span: Any, attributes: Dict[str, Any]) -> None:
+    if span is None or not attributes:
+        return
+    sanitized = {key: _attribute_value(value) for key, value in attributes.items()}
+    if _call_method(span, "set_attributes", sanitized):
+        return
+    if _call_method(span, "set_tags", sanitized):
+        return
+    for key, value in sanitized.items():
+        if _call_method(span, "set_attribute", key, value):
+            continue
+        _call_method(span, "set_tag", key, value)
+
+
+def _mark_span_error(span: Any, exc: Exception) -> None:
+    if span is None:
+        return
+    _call_method(span, "record_exception", exc)
+    _set_span_attributes(
+        span,
+        {
+            "error": True,
+            "error_type": exc.__class__.__name__,
+            "error_message": str(exc),
+        },
+    )
+    if _call_method(span, "set_status", "ERROR"):
+        return
+    _call_method(span, "set_status", status="ERROR")
+
+
+def _call_method(target: Any, method_name: str, *args: Any, **kwargs: Any) -> bool:
+    method = getattr(target, method_name, None)
+    if not callable(method):
+        return False
+    try:
+        method(*args, **kwargs)
+        return True
+    except TypeError:
+        if kwargs:
+            try:
+                method(*args)
+                return True
+            except Exception:
+                return False
+        return False
+    except Exception:
+        return False
+
+
+def _attribute_value(value: Any) -> Any:
+    summarized = _summarize_for_trace(value, max_chars=1000)
+    if isinstance(summarized, (str, int, float, bool)) or summarized is None:
+        return summarized
+    try:
+        return json.dumps(summarized, ensure_ascii=True, default=str)
+    except Exception:
+        return str(summarized)
+
+
+def _summarize_for_trace(value: Any, *, max_chars: int = 2000) -> Any:
+    if isinstance(value, str):
+        return _truncate_text(value, max_chars=max_chars)
+    if isinstance(value, (int, float, bool)) or value is None:
+        return value
+
+    try:
+        encoded = json.dumps(value, ensure_ascii=True, default=str)
+    except Exception:
+        encoded = str(value)
+
+    if len(encoded) <= max_chars:
+        return value
+    return _truncate_text(encoded, max_chars=max_chars)
+
+
+def _truncate_text(value: str, *, max_chars: int) -> str:
+    if len(value) <= max_chars:
+        return value
+    omitted = len(value) - max_chars
+    return f"{value[:max_chars]}... [truncated {omitted} chars]"
 
 
 def _chunk_text(text: str, size: int) -> list[str]:

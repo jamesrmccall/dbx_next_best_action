@@ -16,6 +16,7 @@ class RuntimeSettings:
     warehouse_id: str
     serving_endpoint: str
     model: str
+    experiment_id: str | None
     experiment_name: str
     allow_fallback: bool
     disable_openai_tracing: bool
@@ -30,6 +31,7 @@ def get_settings() -> RuntimeSettings:
         warehouse_id=os.environ.get("DATABRICKS_WAREHOUSE_ID", ""),
         serving_endpoint=serving_endpoint,
         model=model,
+        experiment_id=os.environ.get("NBA_MLFLOW_EXPERIMENT_ID"),
         experiment_name=os.environ.get("NBA_MLFLOW_EXPERIMENT", "/Shared/nba-demo"),
         allow_fallback=_env_bool("NBA_ALLOW_FALLBACK", False),
         disable_openai_tracing=_env_bool("NBA_DISABLE_OPENAI_TRACING", True),

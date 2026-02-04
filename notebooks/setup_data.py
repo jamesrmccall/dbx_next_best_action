@@ -113,3 +113,24 @@ for path in sorted(functions_dir.glob("*.sql")):
     with open(path, "r", encoding="utf-8") as f:
         func_sql = f.read()
     spark.sql(func_sql)
+
+# COMMAND ----------
+
+# Ensure MLflow experiment exists for tracing
+try:
+    import mlflow
+
+    mlflow.set_tracking_uri(os.environ.get("MLFLOW_TRACKING_URI", "databricks"))
+    experiment_name = os.environ.get("NBA_MLFLOW_EXPERIMENT", "/Shared/nba-demo")
+    experiment = mlflow.get_experiment_by_name(experiment_name)
+    if experiment is None:
+        experiment_id = mlflow.create_experiment(experiment_name)
+        print(f"Created MLflow experiment '{experiment_name}' (id={experiment_id}).")
+    else:
+        experiment_id = experiment.experiment_id
+        print(f"MLflow experiment already exists '{experiment_name}' (id={experiment_id}).")
+
+    print("Set NBA_MLFLOW_EXPERIMENT_ID to this value in app settings:")
+    print(experiment_id)
+except Exception as exc:
+    print(f"Warning: unable to create/resolve MLflow experiment for tracing: {exc}")
