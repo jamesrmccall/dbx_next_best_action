@@ -101,16 +101,23 @@ type RunEventDataMap = {
     started_at?: string;
   };
   tool_call_started: {
+    tool_call_id?: string;
     tool_name?: string;
     args?: Record<string, unknown>;
+    started_at?: string;
   };
   tool_call_output: {
+    tool_call_id?: string;
     tool_name?: string;
     output?: unknown;
   };
   tool_call_completed: {
+    tool_call_id?: string;
     tool_name?: string;
     status?: string;
+    duration_ms?: number;
+    completed_at?: string;
+    error_message?: string;
   };
   assistant_delta: {
     run_id?: string;

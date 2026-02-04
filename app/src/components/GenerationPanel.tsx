@@ -16,10 +16,15 @@ type GenerationPanelProps = {
 };
 
 type ToolCallGroup = {
+  toolCallId?: string;
   toolName: string;
   status: string;
   args?: unknown;
   output?: unknown;
+  startedAt?: string;
+  completedAt?: string;
+  durationMs?: number;
+  errorMessage?: string;
 };
 
 export default function GenerationPanel({
@@ -155,6 +160,14 @@ export default function GenerationPanel({
                     <span className="event-name">{toolCall.toolName}</span>
                     <span className="status">{toolCall.status}</span>
                   </div>
+                  {toolCall.durationMs !== undefined ? (
+                    <p className="muted">Duration: {toolCall.durationMs} ms</p>
+                  ) : null}
+                  {toolCall.errorMessage ? (
+                    <p className="error">
+                      <strong>Error:</strong> {toolCall.errorMessage}
+                    </p>
+                  ) : null}
                   <div className="tool-section">
                     <strong>Args</strong>
                     <pre className="event-data">{formatData(toolCall.args)}</pre>
@@ -200,37 +213,56 @@ function groupToolEvents(events: RunEvent[]): ToolCallGroup[] {
     }
 
     const toolName = typeof event.data.tool_name === "string" ? event.data.tool_name : "unknown_tool";
-    const activeCall = findLatestOpenToolCall(toolCalls, toolName);
+    const toolCallId =
+      typeof event.data.tool_call_id === "string" ? event.data.tool_call_id : undefined;
+    const activeCall = findLatestOpenToolCall(toolCalls, toolCallId, toolName);
 
     if (event.event === "tool_call_started") {
       toolCalls.push({
+        toolCallId,
         toolName,
         status: "running",
-        args: event.data.args
+        args: coerceStructuredValue(event.data.args),
+        startedAt:
+          typeof event.data.started_at === "string" ? event.data.started_at : undefined
       });
       continue;
     }
 
     if (event.event === "tool_call_output") {
       if (activeCall) {
-        activeCall.output = event.data.output;
+        activeCall.output = coerceStructuredValue(event.data.output);
       } else {
         toolCalls.push({
+          toolCallId,
           toolName,
           status: "running",
-          output: event.data.output
+          output: coerceStructuredValue(event.data.output)
         });
       }
       continue;
     }
 
     const status = typeof event.data.status === "string" ? event.data.status : "completed";
+    const durationMs =
+      typeof event.data.duration_ms === "number" ? event.data.duration_ms : undefined;
+    const completedAt =
+      typeof event.data.completed_at === "string" ? event.data.completed_at : undefined;
+    const errorMessage =
+      typeof event.data.error_message === "string" ? event.data.error_message : undefined;
     if (activeCall) {
       activeCall.status = status;
+      activeCall.durationMs = durationMs;
+      activeCall.completedAt = completedAt;
+      activeCall.errorMessage = errorMessage;
     } else {
       toolCalls.push({
+        toolCallId,
         toolName,
-        status
+        status,
+        durationMs,
+        completedAt,
+        errorMessage
       });
     }
   }
@@ -238,14 +270,45 @@ function groupToolEvents(events: RunEvent[]): ToolCallGroup[] {
   return toolCalls;
 }
 
-function findLatestOpenToolCall(toolCalls: ToolCallGroup[], toolName: string): ToolCallGroup | undefined {
+function findLatestOpenToolCall(
+  toolCalls: ToolCallGroup[],
+  toolCallId: string | undefined,
+  toolName: string
+): ToolCallGroup | undefined {
   for (let index = toolCalls.length - 1; index >= 0; index -= 1) {
     const toolCall = toolCalls[index];
-    if (toolCall.toolName === toolName && toolCall.status === "running") {
+    if (toolCall.status !== "running") {
+      continue;
+    }
+    if (toolCallId && toolCall.toolCallId === toolCallId) {
+      return toolCall;
+    }
+    if (!toolCallId && toolCall.toolName === toolName) {
       return toolCall;
     }
   }
   return undefined;
+}
+
+function coerceStructuredValue(value: unknown): unknown {
+  if (typeof value !== "string") {
+    return value;
+  }
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return value;
+  }
+  const looksLikeJson =
+    (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
+    (trimmed.startsWith("[") && trimmed.endsWith("]"));
+  if (!looksLikeJson) {
+    return value;
+  }
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    return value;
+  }
 }
 
 type MarkdownBlock =

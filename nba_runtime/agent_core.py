@@ -1,5 +1,6 @@
 import json
 import os
+import time
 import uuid
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
@@ -42,6 +43,14 @@ EVENT_ASSISTANT_DELTA = "assistant_delta"
 EVENT_FINAL_OUTPUT = "final_output"
 EVENT_RUN_FAILED = "run_failed"
 EVENT_RUN_COMPLETED = "run_completed"
+
+SPAN_TYPE_CHAIN = "CHAIN"
+SPAN_TYPE_TOOL = "TOOL"
+SPAN_TYPE_CHAT_MODEL = "CHAT_MODEL"
+SPAN_TYPE_PARSER = "PARSER"
+
+CHAT_MESSAGES_ATTR = "mlflow.chat.messages"
+CHAT_TOOLS_ATTR = "mlflow.chat.tools"
 
 
 def _instructions_for(mode: GenerationMode) -> str:
@@ -131,7 +140,7 @@ def _run_generation_pipeline(
     tool_events: list[Dict[str, Any]] = []
     tool_context: Dict[str, Any] = {}
 
-    with _trace_span("nba_agent.generate", span_type="AGENT") as request_span:
+    with _trace_span("nba_agent.generate", span_type=SPAN_TYPE_CHAIN) as request_span:
         _set_span_inputs(
             request_span,
             {
@@ -144,13 +153,19 @@ def _run_generation_pipeline(
         )
 
         try:
-            with _trace_span("nba_agent.tools", span_type="CHAIN") as tools_span:
+            with _trace_span("nba_agent.tools", span_type=SPAN_TYPE_CHAIN) as tools_span:
                 _set_span_inputs(tools_span, {"hcp_id": hcp_id, "mode": mode, "action_hint": action_hint})
                 for event in _gather_tool_context(hcp_id, mode, action_hint):
                     tool_events.append(event)
                     if event["event"] == EVENT_TOOL_CALL_OUTPUT:
                         tool_context[event["data"]["tool_name"]] = event["data"].get("output")
-                _set_span_outputs(tools_span, {"tool_context": _summarize_for_trace(tool_context, max_chars=3000)})
+                _set_span_outputs(
+                    tools_span,
+                    {
+                        "tool_count": len(tool_context),
+                        "tool_names": sorted(tool_context.keys()),
+                    },
+                )
         except Exception as exc:
             _mark_span_error(request_span, exc)
             return (
@@ -196,25 +211,64 @@ def _gather_tool_context(
             tools.append(("get_next_best_action", ucf_next_best_action))
 
     for tool_name, tool_fn in tools:
+        tool_call_id = str(uuid.uuid4())
+        started_at = _now_iso()
+        start_perf = time.perf_counter()
+        args = {"hcp_id": hcp_id}
         yield {
             "event": EVENT_TOOL_CALL_STARTED,
-            "data": {"tool_name": tool_name, "args": {"hcp_id": hcp_id}},
+            "data": {
+                "tool_call_id": tool_call_id,
+                "tool_name": tool_name,
+                "args": args,
+                "started_at": started_at,
+            },
         }
-        with _trace_span(f"tool.{tool_name}", span_type="TOOL") as tool_span:
-            _set_span_inputs(tool_span, {"tool_name": tool_name, "args": {"hcp_id": hcp_id}})
+        with _trace_span(f"tool.{tool_name}", span_type=SPAN_TYPE_TOOL) as tool_span:
+            _set_span_inputs(
+                tool_span,
+                {
+                    "tool_call_id": tool_call_id,
+                    "tool_name": tool_name,
+                    "args": args,
+                },
+            )
             try:
                 output = tool_fn(hcp_id)
             except Exception as exc:
                 _mark_span_error(tool_span, exc)
+                duration_ms = int((time.perf_counter() - start_perf) * 1000)
+                yield {
+                    "event": EVENT_TOOL_CALL_COMPLETED,
+                    "data": {
+                        "tool_call_id": tool_call_id,
+                        "tool_name": tool_name,
+                        "status": "error",
+                        "error_message": str(exc),
+                        "duration_ms": duration_ms,
+                        "completed_at": _now_iso(),
+                    },
+                }
                 raise
-            _set_span_outputs(tool_span, {"output": _summarize_for_trace(output, max_chars=2000)})
+            _set_span_outputs(tool_span, output)
         yield {
             "event": EVENT_TOOL_CALL_OUTPUT,
-            "data": {"tool_name": tool_name, "output": output},
+            "data": {
+                "tool_call_id": tool_call_id,
+                "tool_name": tool_name,
+                "output": output,
+            },
         }
+        duration_ms = int((time.perf_counter() - start_perf) * 1000)
         yield {
             "event": EVENT_TOOL_CALL_COMPLETED,
-            "data": {"tool_name": tool_name, "status": "ok"},
+            "data": {
+                "tool_call_id": tool_call_id,
+                "tool_name": tool_name,
+                "status": "ok",
+                "duration_ms": duration_ms,
+                "completed_at": _now_iso(),
+            },
         }
 
 
@@ -222,7 +276,7 @@ def _generate_structured_output(
     hcp_id: str, mode: GenerationMode, action_hint: str | None, tool_context: Dict[str, Any]
 ) -> tuple[Dict[str, Any], str]:
     raw_output = _run_model(hcp_id, mode, action_hint, tool_context)
-    with _trace_span("nba_agent.parse_output", span_type="PARSER") as parse_span:
+    with _trace_span("nba_agent.parse_output", span_type=SPAN_TYPE_PARSER) as parse_span:
         _set_span_inputs(
             parse_span,
             {
@@ -251,7 +305,16 @@ def _run_model(
 ) -> Dict[str, Any] | str:
     settings = get_settings()
     _configure_tracing()
-    with _trace_span("nba_agent.model", span_type="LLM") as model_span:
+    prompt_payload = {"hcp_id": hcp_id, "mode": mode, "action_hint": action_hint, "context": tool_context}
+    prompt = (
+        "Generate a JSON response from this payload. Do not use markdown fences.\n"
+        f"{json.dumps(prompt_payload)}"
+    )
+    trace_messages = [
+        {"role": "system", "content": _instructions_for(mode)},
+        {"role": "user", "content": _summarize_for_trace(prompt, max_chars=2500)},
+    ]
+    with _trace_span("nba_agent.model", span_type=SPAN_TYPE_CHAT_MODEL) as model_span:
         _set_span_inputs(
             model_span,
             {
@@ -259,9 +322,10 @@ def _run_model(
                 "mode": mode,
                 "action_hint": action_hint,
                 "tool_context_keys": sorted(tool_context.keys()),
-                "tool_context": _summarize_for_trace(tool_context, max_chars=2500),
             },
         )
+        _set_span_chat_messages(model_span, trace_messages)
+        _set_span_chat_tools(model_span, [])
 
         if not AGENTS_SDK_AVAILABLE or Runner is None or not _configure_openai_client():
             if settings.allow_fallback:
@@ -270,7 +334,7 @@ def _run_model(
                     model_span,
                     {"fallback_used": True, "fallback_reason": "model_client_not_configured"},
                 )
-                _set_span_outputs(model_span, {"output": _summarize_for_trace(fallback, max_chars=2500)})
+                _set_span_outputs(model_span, _chat_completion_output(fallback))
                 return fallback
             error = RuntimeError("Model client is not configured. Configure serving endpoint and model auth.")
             _mark_span_error(model_span, error)
@@ -278,11 +342,6 @@ def _run_model(
 
         _set_span_attributes(model_span, {"fallback_used": False})
         agent = build_agent(mode)
-        prompt_payload = {"hcp_id": hcp_id, "mode": mode, "action_hint": action_hint, "context": tool_context}
-        prompt = (
-            "Generate a JSON response from this payload. Do not use markdown fences.\n"
-            f"{json.dumps(prompt_payload)}"
-        )
 
         try:
             result = Runner.run_sync(agent, prompt)
@@ -297,7 +356,7 @@ def _run_model(
                         "fallback_trigger_error": str(exc),
                     },
                 )
-                _set_span_outputs(model_span, {"output": _summarize_for_trace(fallback, max_chars=2500)})
+                _set_span_outputs(model_span, _chat_completion_output(fallback))
                 return fallback
             error = RuntimeError(f"Model execution failed: {exc}")
             _mark_span_error(model_span, error)
@@ -307,11 +366,11 @@ def _run_model(
         try:
             decoded = json.loads(output_text)
             if isinstance(decoded, dict):
-                _set_span_outputs(model_span, {"output": _summarize_for_trace(decoded, max_chars=2500)})
+                _set_span_outputs(model_span, _chat_completion_output(decoded))
                 return decoded
         except json.JSONDecodeError:
             pass
-        _set_span_outputs(model_span, {"output": _summarize_for_trace(output_text, max_chars=2500)})
+        _set_span_outputs(model_span, _chat_completion_output(output_text))
         return output_text
 
 
@@ -546,6 +605,46 @@ def _set_span_outputs(span: Any, payload: Any) -> None:
     _call_method(span, "set_output", safe_payload)
 
 
+def _set_span_chat_messages(span: Any, messages: Any) -> None:
+    if span is None:
+        return
+    tracing_module = getattr(mlflow, "tracing", None)
+    helper = getattr(tracing_module, "set_span_chat_messages", None)
+    if callable(helper):
+        try:
+            helper(messages)
+            return
+        except Exception:
+            pass
+    _set_span_attribute_raw(span, CHAT_MESSAGES_ATTR, messages)
+
+
+def _set_span_chat_tools(span: Any, tools: Any) -> None:
+    if span is None:
+        return
+    tracing_module = getattr(mlflow, "tracing", None)
+    helper = getattr(tracing_module, "set_span_chat_tools", None)
+    if callable(helper):
+        try:
+            helper(tools)
+            return
+        except Exception:
+            pass
+    _set_span_attribute_raw(span, CHAT_TOOLS_ATTR, tools)
+
+
+def _set_span_attribute_raw(span: Any, key: str, value: Any) -> None:
+    if span is None:
+        return
+    if _call_method(span, "set_attribute", key, value):
+        return
+    if _call_method(span, "set_attributes", {key: value}):
+        return
+    if _call_method(span, "set_tag", key, value):
+        return
+    _call_method(span, "set_tags", {key: _attribute_value(value)})
+
+
 def _set_span_attributes(span: Any, attributes: Dict[str, Any]) -> None:
     if span is None or not attributes:
         return
@@ -575,6 +674,26 @@ def _mark_span_error(span: Any, exc: Exception) -> None:
     if _call_method(span, "set_status", "ERROR"):
         return
     _call_method(span, "set_status", status="ERROR")
+
+
+def _chat_completion_output(payload: Any) -> Dict[str, Any]:
+    if isinstance(payload, str):
+        content = payload
+    else:
+        try:
+            content = json.dumps(payload, ensure_ascii=True, default=str)
+        except Exception:
+            content = str(payload)
+
+    return {
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": _truncate_text(content, max_chars=2500)},
+                "finish_reason": "stop",
+            }
+        ]
+    }
 
 
 def _call_method(target: Any, method_name: str, *args: Any, **kwargs: Any) -> bool:
