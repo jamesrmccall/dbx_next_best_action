@@ -157,6 +157,7 @@ Environment variables used by agent code:
 - `NBA_MODEL` (defaults to `SERVING_ENDPOINT` if present)
 - `NBA_MLFLOW_EXPERIMENT` (default: `/Shared/nba-demo`)
 - `NBA_MLFLOW_EXPERIMENT_ID` (optional; recommended in app runtime to avoid experiment-name lookup/create behavior)
+- `MLFLOW_EXPERIMENT_ID` (optional; preferred in Databricks Apps when bound from an experiment resource)
 - `MLFLOW_TRACKING_URI` (set to `databricks` in Databricks App runtime)
 - `NBA_DISABLE_OPENAI_TRACING` (default: `true`; keeps OpenAI Agents SDK native tracing disabled so manual MLflow spans remain authoritative)
 - `NBA_ENABLE_OPENAI_AUTOLOG` (default: `false`; set to `true` only if you explicitly want `mlflow.openai.autolog()` in addition to manual spans)

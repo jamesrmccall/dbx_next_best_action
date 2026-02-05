@@ -40,13 +40,14 @@ class RuntimeSettings:
 def get_settings() -> RuntimeSettings:
     serving_endpoint = os.environ.get("SERVING_ENDPOINT", "")
     model = serving_endpoint or os.environ.get("NBA_MODEL", "databricks-gpt-5-2")
+    experiment_id = os.environ.get("NBA_MLFLOW_EXPERIMENT_ID") or os.environ.get("MLFLOW_EXPERIMENT_ID")
     return RuntimeSettings(
         catalog=os.environ.get("NBA_CATALOG", "main"),
         schema=os.environ.get("NBA_SCHEMA", "nba_demo"),
         warehouse_id=os.environ.get("DATABRICKS_WAREHOUSE_ID", ""),
         serving_endpoint=serving_endpoint,
         model=model,
-        experiment_id=os.environ.get("NBA_MLFLOW_EXPERIMENT_ID"),
+        experiment_id=experiment_id,
         experiment_name=os.environ.get("NBA_MLFLOW_EXPERIMENT", "/Shared/nba-demo"),
         allow_fallback=_env_bool("NBA_ALLOW_FALLBACK", False),
         disable_openai_tracing=_env_bool("NBA_DISABLE_OPENAI_TRACING", True),

@@ -1,3 +1,5 @@
+import os
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
@@ -134,3 +136,72 @@ def test_to_chat_content_honors_degraded_field_limit(monkeypatch) -> None:
 
     assert attrs["trace_payload_degraded"] is True
     assert compacted.startswith("b" * 6)
+
+
+def test_run_generation_pipeline_configures_tracing_before_root_span(monkeypatch) -> None:
+    call_order: list[str] = []
+
+    monkeypatch.setattr(agent_core, "_configure_tracing", lambda: call_order.append("configure"))
+    monkeypatch.setattr(agent_core, "_begin_trace_budget", lambda: None)
+    monkeypatch.setattr(agent_core, "_end_trace_budget", lambda _token: None)
+    monkeypatch.setattr(agent_core, "_set_span_inputs", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(agent_core, "_set_span_outputs", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(agent_core, "_set_span_attributes", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(agent_core, "_update_current_trace", lambda **_kwargs: None)
+    monkeypatch.setattr(
+        agent_core,
+        "_generate_structured_output",
+        lambda **_kwargs: ({"action": "Email"}, '{"action":"Email"}', {}),
+    )
+
+    @contextmanager
+    def _fake_trace_span(_name: str, span_type: str | None = None):
+        del span_type
+        call_order.append("span")
+        yield None
+
+    monkeypatch.setattr(agent_core, "_trace_span", _fake_trace_span)
+
+    parsed_output, raw_text, run_error, assistant_streamed = agent_core._run_generation_pipeline(
+        run_id="run-1",
+        hcp_id="HCP-1",
+        mode="nba",
+        action_hint=None,
+        started_at="2026-02-05T00:00:00Z",
+        emit_event=lambda _event: None,
+    )
+
+    assert parsed_output == {"action": "Email"}
+    assert raw_text == '{"action":"Email"}'
+    assert run_error is None
+    assert assistant_streamed is False
+    assert call_order[0] == "configure"
+    assert "span" in call_order
+
+
+def test_configure_mlflow_tracing_sets_experiment_id_env_and_skips_destination(monkeypatch) -> None:
+    set_destination_calls: list[str] = []
+
+    class _TracingStub:
+        @staticmethod
+        def set_destination(_destination):
+            set_destination_calls.append("called")
+
+    experiment = SimpleNamespace(experiment_id="987654")
+    mlflow_stub = SimpleNamespace(
+        set_experiment=lambda **_kwargs: None,
+        get_experiment_by_name=lambda _name: experiment,
+        tracing=_TracingStub(),
+    )
+    settings = SimpleNamespace(experiment_id=None, experiment_name="/Shared/nba-demo")
+
+    monkeypatch.setattr(agent_core, "mlflow", mlflow_stub)
+    monkeypatch.setattr(agent_core, "get_settings", lambda: settings)
+    monkeypatch.setattr(agent_core, "_configure_mlflow_tracking_uri", lambda: None)
+    monkeypatch.setattr(agent_core, "_MLFLOW_TRACING_CONFIGURED", False)
+    monkeypatch.delenv("MLFLOW_EXPERIMENT_ID", raising=False)
+
+    agent_core._configure_mlflow_tracing()
+
+    assert os.environ.get("MLFLOW_EXPERIMENT_ID") == "987654"
+    assert set_destination_calls == []

@@ -16,6 +16,7 @@ env:
     value: nba_demo
   - name: NBA_MLFLOW_EXPERIMENT
     value: /Shared/nba-demo
+  # Prefer binding an experiment resource to MLFLOW_EXPERIMENT_ID in app settings.
   - name: MLFLOW_TRACKING_URI
     value: databricks
   - name: NBA_ALLOW_FALLBACK

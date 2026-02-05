@@ -253,6 +253,7 @@ def _run_generation_pipeline(
     started_at: str,
     emit_event: Callable[[Dict[str, Any]], None],
 ) -> tuple[Dict[str, Any], str, Dict[str, Any] | None, bool]:
+    _configure_tracing()
     tool_events: list[Dict[str, Any]] = []
     assistant_streamed = False
     assistant_delta_index = 0
@@ -561,7 +562,6 @@ def _run_model(
     emit_assistant_delta: Callable[[str], None],
 ) -> tuple[Dict[str, Any] | str, Dict[str, Any]]:
     settings = get_settings()
-    _configure_tracing()
     tool_events_for_trace: list[Dict[str, Any]] = []
 
     def _emit_tool_event_with_trace(event: Dict[str, Any]) -> None:
@@ -1026,15 +1026,9 @@ def _configure_mlflow_tracing() -> None:
             f"(name='{settings.experiment_name}', id='{settings.experiment_id}'): {exc}"
         )
 
-    tracing_module = getattr(mlflow, "tracing", None)
-    set_destination = getattr(tracing_module, "set_destination", None)
-    if callable(set_destination):
-        destination = _build_trace_destination(experiment_id)
-        if destination is not None:
-            try:
-                set_destination(destination)
-            except Exception as exc:
-                print(f"Failed to set MLflow trace destination: {exc}")
+    if experiment_id and not os.environ.get("MLFLOW_EXPERIMENT_ID"):
+        os.environ["MLFLOW_EXPERIMENT_ID"] = str(experiment_id)
+        print(f"Configured MLFLOW_EXPERIMENT_ID={experiment_id} for trace export.")
 
     _MLFLOW_TRACING_CONFIGURED = True
 
@@ -1080,17 +1074,6 @@ def _update_current_trace(
                 pass
     except Exception:
         pass
-
-
-def _build_trace_destination(experiment_id: str | None) -> Any:
-    if not experiment_id:
-        return None
-    try:
-        from mlflow.entities.trace_location import MlflowExperimentLocation
-
-        return MlflowExperimentLocation(experiment_id=str(experiment_id))
-    except Exception:
-        return None
 
 
 @contextmanager
