@@ -85,15 +85,16 @@ class _AgentToolRuntime:
 def _instructions_for(mode: GenerationMode) -> str:
     if mode == "email":
         return (
-            "You draft personalized emails for pharma sales reps. "
-            "Call tools to gather live HCP context before responding. "
-            "Return strict JSON with keys: subject, greeting, body, cta, closing."
+            "You are an executive-caliber pharma field writing assistant. "
+            "Always call the available tools first, synthesize recent behavior signals, and write with precision. "
+            "Return strict JSON only with keys: subject, greeting, body, cta, closing. "
+            "Tone must be concise, credible, and customer-ready. Avoid hype, vague claims, or generic filler."
         )
     return (
-        "You are an NBA assistant for pharma sales reps. "
-        "Call tools to gather live HCP context before responding. "
-        "Return strict JSON with keys: action, confidence, rationale, talking_points. "
-        "Use 3-5 talking points."
+        "You are a senior next-best-action strategist for pharma field teams. "
+        "Always call the available tools before responding, then produce a recommendation grounded in concrete evidence. "
+        "Return strict JSON only with keys: action, confidence, rationale, talking_points. "
+        "Use 3-5 talking points. Rationale should be one compact paragraph with business-ready language."
     )
 
 
@@ -814,11 +815,14 @@ def _fallback_response(
         top_brand = personalization.get("top_brand", "our therapy")
         action_text = (action_hint or "follow-up").lower()
         return {
-            "subject": f"Quick follow-up regarding {top_brand}",
+            "subject": f"Follow-up on recent {top_brand} patient-management signals",
             "greeting": f"Hi Dr. {first_name},",
-            "body": "I wanted to share a concise update tailored to your recent signals and specialty focus.",
-            "cta": f"Would a short {action_text} next week be helpful?",
-            "closing": "Best regards,\nYour Lilly field team",
+            "body": (
+                "Based on your recent engagement pattern, I wanted to share a focused update that aligns with "
+                "the patient profile mix in your practice and the latest evidence priorities."
+            ),
+            "cta": f"Would a brief {action_text} next week be useful to review what is most relevant for your patients?",
+            "closing": "Best regards,\nYour field medical team",
         }
 
     nba = tool_context.get("get_next_best_action", {})
@@ -827,11 +831,15 @@ def _fallback_response(
     return {
         "action": nba.get("action", "Email"),
         "confidence": nba.get("confidence", 0.6),
-        "rationale": nba.get("rationale", "Based on recent prescribing and engagement signals."),
+        "rationale": nba.get(
+            "rationale",
+            "Recent engagement and prescribing signals indicate this is the most efficient next interaction for this account."
+        ),
         "talking_points": [
             f"Segment: {segment.get('segment', 'Stable')}",
             f"TRx (3m): {signals.get('trx_last_3m', 0)}",
-            f"Intent form fills (3m): {signals.get('form_fills_last_3m', 0)}",
+            f"Intent score: {signals.get('intent_score', 0)}",
+            f"Days since last touch: {signals.get('days_since_last_touch', 'unknown')}",
         ],
     }
 

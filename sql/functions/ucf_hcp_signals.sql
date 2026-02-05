@@ -15,7 +15,15 @@ RETURN (
     'site_visits_last_3m', site_visits_last_3m,
     'content_downloads_last_3m', content_downloads_last_3m,
     'webinar_signups_last_3m', webinar_signups_last_3m,
-    'form_fills_last_3m', form_fills_last_3m
+    'form_fills_last_3m', form_fills_last_3m,
+    'priority_score', priority_score,
+    'intent_score', intent_score,
+    'risk_score', risk_score,
+    'risk_band', risk_band,
+    'days_since_last_touch', days_since_last_touch,
+    'last_touch_date', cast(last_touch_date as string),
+    'preferred_channel', preferred_channel,
+    'next_event_date', cast(next_event_date as string)
   ))
   FROM hcp_signals_gold
   WHERE hcp_id = p_hcp_id
