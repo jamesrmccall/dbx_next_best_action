@@ -66,6 +66,9 @@ export default function GenerationDrawer({
                   </Button>
                 </Dialog.Close>
               </div>
+              <Dialog.Description className="sr-only">
+                Streaming run details, final recommendations, and diagnostic traces for the current generation.
+              </Dialog.Description>
               <div className="flex items-center gap-2">
                 <Badge variant={status === "failed" ? "danger" : status === "completed" ? "positive" : "muted"}>
                   {status}

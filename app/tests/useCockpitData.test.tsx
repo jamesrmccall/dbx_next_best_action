@@ -3,10 +3,12 @@ import { describe, expect, it, vi } from "vitest";
 
 import { useCockpitData } from "@/hooks/useCockpitData";
 
-const fetchHealthMock = vi.fn();
-const fetchSalesRepsMock = vi.fn();
-const fetchContactsMock = vi.fn();
-const fetchSignalsMock = vi.fn();
+const { fetchHealthMock, fetchSalesRepsMock, fetchContactsMock, fetchSignalsMock } = vi.hoisted(() => ({
+  fetchHealthMock: vi.fn(),
+  fetchSalesRepsMock: vi.fn(),
+  fetchContactsMock: vi.fn(),
+  fetchSignalsMock: vi.fn()
+}));
 
 vi.mock("@/api", async () => {
   const actual = await vi.importActual<typeof import("@/api")>("@/api");

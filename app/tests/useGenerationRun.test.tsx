@@ -3,7 +3,9 @@ import { describe, expect, it, vi } from "vitest";
 
 import { useGenerationRun } from "@/hooks/useGenerationRun";
 
-const streamGenerationMock = vi.fn();
+const { streamGenerationMock } = vi.hoisted(() => ({
+  streamGenerationMock: vi.fn()
+}));
 
 vi.mock("@/api", async () => {
   const actual = await vi.importActual<typeof import("@/api")>("@/api");
