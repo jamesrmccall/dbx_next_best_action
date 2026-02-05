@@ -1,4 +1,5 @@
 import asyncio
+import contextvars
 import json
 import os
 import queue
@@ -80,6 +81,39 @@ class _AgentToolRuntime:
     action_hint: str | None
     emit_event: Callable[[Dict[str, Any]], None]
     tool_context: Dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class _TraceBudgetState:
+    max_chars: int
+    degraded_field_max_chars: int
+    debug: bool = False
+    chars_estimate: int = 0
+    degraded: bool = False
+
+    def note_payload(self, payload_chars: int) -> None:
+        if payload_chars <= 0:
+            return
+        self.chars_estimate += payload_chars
+        if not self.degraded and self.chars_estimate > self.max_chars:
+            self.degraded = True
+            if self.debug:
+                print(
+                    "Trace payload budget exceeded; switching to degraded trace mode "
+                    f"(estimate={self.chars_estimate}, budget={self.max_chars})."
+                )
+
+    def effective_limit(self, requested_max_chars: int) -> int:
+        safe_requested = max(1, requested_max_chars)
+        if not self.degraded:
+            return safe_requested
+        return max(1, min(safe_requested, self.degraded_field_max_chars))
+
+
+_TRACE_BUDGET_STATE: contextvars.ContextVar[_TraceBudgetState | None] = contextvars.ContextVar(
+    "nba_trace_budget_state",
+    default=None,
+)
 
 
 def _instructions_for(mode: GenerationMode) -> str:
@@ -222,6 +256,7 @@ def _run_generation_pipeline(
     tool_events: list[Dict[str, Any]] = []
     assistant_streamed = False
     assistant_delta_index = 0
+    trace_budget_token = _begin_trace_budget()
     trace_tags = {"run_id": run_id, "hcp_id": hcp_id, "mode": mode}
     if action_hint:
         trace_tags["action_hint"] = action_hint
@@ -248,69 +283,80 @@ def _run_generation_pipeline(
         )
         assistant_delta_index += 1
 
-    with _trace_span("nba_agent.generate", span_type=SPAN_TYPE_CHAIN) as request_span:
-        _set_span_inputs(
-            request_span,
-            {
-                "run_id": run_id,
-                "hcp_id": hcp_id,
-                "mode": mode,
-                "action_hint": action_hint,
-                "started_at": started_at,
-            },
-        )
-        _update_current_trace(
-            tags={**trace_tags, "status": "running"},
-            request_preview=_truncate_text(
-                json.dumps(
-                    {
-                        "run_id": run_id,
-                        "hcp_id": hcp_id,
-                        "mode": mode,
-                        "action_hint": action_hint,
-                    },
-                    ensure_ascii=True,
-                    default=str,
-                ),
-                max_chars=1000,
-            ),
-        )
-
-        try:
-            parsed_output, raw_text, _tool_context = _generate_structured_output(
-                run_id=run_id,
-                hcp_id=hcp_id,
-                mode=mode,
-                action_hint=action_hint,
-                emit_tool_event=_emit_tool_event,
-                emit_assistant_delta=_emit_assistant_delta,
-            )
-            _set_span_outputs(
+    try:
+        with _trace_span("nba_agent.generate", span_type=SPAN_TYPE_CHAIN) as request_span:
+            _set_span_inputs(
                 request_span,
-                parsed_output,
+                {
+                    "run_id": run_id,
+                    "hcp_id": hcp_id,
+                    "mode": mode,
+                    "action_hint": action_hint,
+                    "started_at": started_at,
+                },
             )
+            _set_span_attributes(request_span, _trace_payload_span_attributes())
             _update_current_trace(
-                tags={**trace_tags, "status": "completed"},
-                response_preview=_truncate_text(
-                    json.dumps(parsed_output, ensure_ascii=True, default=str),
+                tags={**trace_tags, "status": "running", **_trace_payload_trace_tags()},
+                request_preview=_truncate_for_trace(
+                    json.dumps(
+                        {
+                            "run_id": run_id,
+                            "hcp_id": hcp_id,
+                            "mode": mode,
+                            "action_hint": action_hint,
+                        },
+                        ensure_ascii=True,
+                        default=str,
+                    ),
                     max_chars=1000,
                 ),
             )
-            return parsed_output, raw_text, None, assistant_streamed
-        except Exception as exc:
-            _mark_span_error(request_span, exc)
-            has_tool_error = any(
-                event.get("event") == EVENT_TOOL_CALL_COMPLETED
-                and isinstance(event.get("data"), dict)
-                and event["data"].get("status") == "error"
-                for event in tool_events
-            )
-            error_code = "tool_call_failed" if has_tool_error else "generation_failed"
-            _update_current_trace(
-                tags={**trace_tags, "status": "failed", "error_code": error_code},
-                response_preview=_truncate_text(str(exc), max_chars=1000),
-            )
-            return {}, "", {"run_id": run_id, "error_code": error_code, "message": str(exc)}, assistant_streamed
+
+            try:
+                parsed_output, raw_text, _tool_context = _generate_structured_output(
+                    run_id=run_id,
+                    hcp_id=hcp_id,
+                    mode=mode,
+                    action_hint=action_hint,
+                    emit_tool_event=_emit_tool_event,
+                    emit_assistant_delta=_emit_assistant_delta,
+                )
+                _set_span_outputs(
+                    request_span,
+                    parsed_output,
+                )
+                _set_span_attributes(request_span, _trace_payload_span_attributes())
+                _update_current_trace(
+                    tags={**trace_tags, "status": "completed", **_trace_payload_trace_tags()},
+                    response_preview=_truncate_for_trace(
+                        json.dumps(parsed_output, ensure_ascii=True, default=str),
+                        max_chars=1000,
+                    ),
+                )
+                return parsed_output, raw_text, None, assistant_streamed
+            except Exception as exc:
+                _mark_span_error(request_span, exc)
+                has_tool_error = any(
+                    event.get("event") == EVENT_TOOL_CALL_COMPLETED
+                    and isinstance(event.get("data"), dict)
+                    and event["data"].get("status") == "error"
+                    for event in tool_events
+                )
+                error_code = "tool_call_failed" if has_tool_error else "generation_failed"
+                _set_span_attributes(request_span, _trace_payload_span_attributes())
+                _update_current_trace(
+                    tags={
+                        **trace_tags,
+                        "status": "failed",
+                        "error_code": error_code,
+                        **_trace_payload_trace_tags(),
+                    },
+                    response_preview=_truncate_for_trace(str(exc), max_chars=1000),
+                )
+                return {}, "", {"run_id": run_id, "error_code": error_code, "message": str(exc)}, assistant_streamed
+    finally:
+        _end_trace_budget(trace_budget_token)
 
 
 def _select_tool_specs(mode: GenerationMode, action_hint: str | None) -> list[_ToolSpec]:
@@ -674,32 +720,24 @@ def _run_agent_with_optional_streaming(
 
     run_streamed = getattr(Runner, "run_streamed", None)
     if callable(run_streamed):
-        stream_attempts: list[tuple[str, Callable[[], Any]]] = [
-            ("run_streamed(agent, prompt)", lambda: run_streamed(agent, prompt)),
-            ("run_streamed(agent, input=prompt)", lambda: run_streamed(agent, input=prompt)),
-            (
-                "run_streamed(agent, input=[message])",
-                lambda: run_streamed(agent, input=[{"role": "user", "content": prompt}]),
-            ),
-        ]
-        stream_errors: list[str] = []
-        for attempt_name, run_attempt in stream_attempts:
-            try:
-                streamed_result = run_attempt()
-                if asyncio.iscoroutine(streamed_result):
-                    streamed_result = _run_async(streamed_result)
-                streamed_text = _collect_streamed_output(
-                    streamed_result,
-                    emit_assistant_delta=emit_assistant_delta,
-                )
-                return streamed_result, streamed_text, True, None
-            except Exception as exc:
-                stream_errors.append(f"{attempt_name}: {exc.__class__.__name__}: {exc}")
+        if not _has_running_event_loop():
+            result = Runner.run_sync(agent, prompt)
+            return result, "", False, "streaming_skipped_no_running_event_loop"
 
-        result = Runner.run_sync(agent, prompt)
-        reason = " | ".join(stream_errors) if stream_errors else "run_streamed_failed"
-        print(f"Streaming fallback to run_sync: {reason}")
-        return result, "", False, reason
+        try:
+            streamed_result = run_streamed(agent, prompt)
+            if asyncio.iscoroutine(streamed_result):
+                streamed_result = _run_async(streamed_result)
+            streamed_text = _collect_streamed_output(
+                streamed_result,
+                emit_assistant_delta=emit_assistant_delta,
+            )
+            return streamed_result, streamed_text, True, None
+        except Exception as exc:
+            result = Runner.run_sync(agent, prompt)
+            reason = f"{exc.__class__.__name__}: {exc}"
+            print(f"Streaming fallback to run_sync: {reason}")
+            return result, "", False, reason
 
     result = Runner.run_sync(agent, prompt)
     return result, "", False, None
@@ -781,6 +819,14 @@ def _looks_like_text_delta_event(event_type: Any) -> bool:
         return False
     normalized = event_type.lower()
     return "delta" in normalized and ("text" in normalized or "output_text" in normalized)
+
+
+def _has_running_event_loop() -> bool:
+    try:
+        asyncio.get_running_loop()
+        return True
+    except RuntimeError:
+        return False
 
 
 def _run_async(coro: Any) -> Any:
@@ -919,13 +965,16 @@ def _configure_tracing() -> None:
         return
 
     settings = get_settings()
-    mlflow_openai = getattr(mlflow, "openai", None)
-    autolog = getattr(mlflow_openai, "autolog", None)
-    if callable(autolog):
-        try:
-            autolog()
-        except Exception:
-            pass
+    if settings.enable_openai_autolog:
+        mlflow_openai = getattr(mlflow, "openai", None)
+        autolog = getattr(mlflow_openai, "autolog", None)
+        if callable(autolog):
+            try:
+                autolog()
+            except Exception:
+                pass
+    else:
+        print("MLflow OpenAI autolog disabled in app runtime; using manual span tracing only.")
 
     if settings.disable_openai_tracing:
         if callable(set_trace_processors):
@@ -1014,9 +1063,9 @@ def _update_current_trace(
     if tags:
         kwargs["tags"] = {key: str(value) for key, value in tags.items() if value is not None}
     if request_preview is not None:
-        kwargs["request_preview"] = _truncate_text(str(request_preview), max_chars=1200)
+        kwargs["request_preview"] = _truncate_for_trace(str(request_preview), max_chars=1200)
     if response_preview is not None:
-        kwargs["response_preview"] = _truncate_text(str(response_preview), max_chars=1200)
+        kwargs["response_preview"] = _truncate_for_trace(str(response_preview), max_chars=1200)
     if not kwargs:
         return
 
@@ -1110,41 +1159,43 @@ def _set_span_outputs(span: Any, payload: Any) -> None:
 def _set_span_chat_messages(span: Any, messages: Any) -> None:
     if span is None:
         return
+    safe_messages = _summarize_for_trace(messages, max_chars=3500)
     tracing_module = getattr(mlflow, "tracing", None)
     helper = getattr(tracing_module, "set_span_chat_messages", None)
     if callable(helper):
         try:
-            helper(span, messages)
+            helper(span, safe_messages)
             return
         except TypeError:
             try:
-                helper(messages)
+                helper(safe_messages)
                 return
             except Exception:
                 pass
         except Exception:
             pass
-    _set_span_attribute_raw(span, CHAT_MESSAGES_ATTR, messages)
+    _set_span_attribute_raw(span, CHAT_MESSAGES_ATTR, safe_messages)
 
 
 def _set_span_chat_tools(span: Any, tools: Any) -> None:
     if span is None:
         return
+    safe_tools = _summarize_for_trace(tools, max_chars=2000)
     tracing_module = getattr(mlflow, "tracing", None)
     helper = getattr(tracing_module, "set_span_chat_tools", None)
     if callable(helper):
         try:
-            helper(span, tools)
+            helper(span, safe_tools)
             return
         except TypeError:
             try:
-                helper(tools)
+                helper(safe_tools)
                 return
             except Exception:
                 pass
         except Exception:
             pass
-    _set_span_attribute_raw(span, CHAT_TOOLS_ATTR, tools)
+    _set_span_attribute_raw(span, CHAT_TOOLS_ATTR, safe_tools)
 
 
 def _set_span_type(span: Any, span_type: str | None) -> None:
@@ -1209,7 +1260,7 @@ def _compose_chat_messages_for_trace(
                             "type": "function",
                             "function": {
                                 "name": tool_name,
-                                "arguments": _to_chat_content(data.get("args"), max_chars=1200),
+                                "arguments": _to_chat_content(data.get("args"), max_chars=400),
                             },
                         }
                     ],
@@ -1220,7 +1271,10 @@ def _compose_chat_messages_for_trace(
         if event_name == EVENT_TOOL_CALL_OUTPUT:
             tool_message: Dict[str, Any] = {
                 "role": "tool",
-                "content": _to_chat_content(data.get("output"), max_chars=2500),
+                "content": _to_chat_content(
+                    _tool_output_preview_for_chat(data.get("output")),
+                    max_chars=900,
+                ),
             }
             if isinstance(tool_call_id, str):
                 tool_message["tool_call_id"] = tool_call_id
@@ -1234,7 +1288,7 @@ def _compose_chat_messages_for_trace(
                 "role": "tool",
                 "content": _to_chat_content(
                     {"error": data.get("error_message") or "Tool call failed"},
-                    max_chars=1200,
+                    max_chars=500,
                 ),
             }
             if isinstance(tool_call_id, str):
@@ -1243,18 +1297,28 @@ def _compose_chat_messages_for_trace(
                 tool_message["name"] = tool_name
             messages.append(tool_message)
 
-    messages.append({"role": "assistant", "content": _to_chat_content(assistant_output, max_chars=3000)})
+    messages.append({"role": "assistant", "content": _to_chat_content(assistant_output, max_chars=2200)})
     return messages
+
+
+def _tool_output_preview_for_chat(output: Any) -> Dict[str, Any]:
+    preview_max_chars = 700
+    estimated_chars = _estimate_chars_for_trace_payload(output)
+    return {
+        "output_preview": _to_chat_content(output, max_chars=preview_max_chars),
+        "output_chars_estimate": estimated_chars,
+        "output_compacted": estimated_chars > preview_max_chars,
+    }
 
 
 def _to_chat_content(value: Any, *, max_chars: int) -> str:
     if isinstance(value, str):
-        return _truncate_text(value, max_chars=max_chars)
+        return _truncate_for_trace(value, max_chars=max_chars)
     try:
         text = json.dumps(value, ensure_ascii=True, default=str)
     except Exception:
         text = str(value)
-    return _truncate_text(text, max_chars=max_chars)
+    return _truncate_for_trace(text, max_chars=max_chars)
 
 
 def _mark_span_error(span: Any, exc: Exception) -> None:
@@ -1345,7 +1409,7 @@ def _retriever_output(tool_name: str, hcp_id: str, payload: Any) -> list[Any]:
         except Exception:
             page_content = str(payload)
 
-    content = _truncate_text(page_content, max_chars=3500)
+    content = _truncate_for_trace(page_content, max_chars=3500)
     metadata = {"tool_name": tool_name, "hcp_id": hcp_id}
     try:
         from mlflow.entities import Document
@@ -1368,7 +1432,7 @@ def _chat_completion_output(payload: Any) -> Dict[str, Any]:
         "choices": [
             {
                 "index": 0,
-                "message": {"role": "assistant", "content": _truncate_text(content, max_chars=2500)},
+                "message": {"role": "assistant", "content": _truncate_for_trace(content, max_chars=2500)},
                 "finish_reason": "stop",
             }
         ]
@@ -1404,10 +1468,77 @@ def _attribute_value(value: Any) -> Any:
         return str(summarized)
 
 
+def _begin_trace_budget() -> contextvars.Token[_TraceBudgetState | None]:
+    settings = get_settings()
+    state = _TraceBudgetState(
+        max_chars=max(1024, int(settings.trace_payload_max_chars)),
+        degraded_field_max_chars=max(128, int(settings.trace_degraded_field_max_chars)),
+        debug=bool(settings.trace_payload_debug),
+    )
+    return _TRACE_BUDGET_STATE.set(state)
+
+
+def _end_trace_budget(token: contextvars.Token[_TraceBudgetState | None]) -> None:
+    try:
+        _TRACE_BUDGET_STATE.reset(token)
+    except Exception:
+        pass
+
+
+def _trace_payload_trace_tags() -> Dict[str, str]:
+    state = _TRACE_BUDGET_STATE.get()
+    if state is None:
+        return {}
+    return {
+        "trace_payload_degraded": "true" if state.degraded else "false",
+        "trace_payload_chars_estimate": str(state.chars_estimate),
+        "trace_payload_max_chars": str(state.max_chars),
+    }
+
+
+def _trace_payload_span_attributes() -> Dict[str, Any]:
+    state = _TRACE_BUDGET_STATE.get()
+    if state is None:
+        return {}
+    return {
+        "trace_payload_degraded": state.degraded,
+        "trace_payload_chars_estimate": state.chars_estimate,
+        "trace_payload_max_chars": state.max_chars,
+        "trace_payload_degraded_field_max_chars": state.degraded_field_max_chars,
+    }
+
+
+def _trace_payload_limit(*, payload_chars: int, max_chars: int) -> int:
+    state = _TRACE_BUDGET_STATE.get()
+    if state is None:
+        return max(1, max_chars)
+    state.note_payload(payload_chars)
+    return state.effective_limit(max_chars)
+
+
+def _estimate_chars_for_trace_payload(value: Any) -> int:
+    if value is None:
+        return 0
+    if isinstance(value, str):
+        return len(value)
+    try:
+        return len(json.dumps(value, ensure_ascii=True, default=str))
+    except Exception:
+        return len(str(value))
+
+
+def _truncate_for_trace(value: str, *, max_chars: int) -> str:
+    limit = _trace_payload_limit(payload_chars=len(value), max_chars=max_chars)
+    return _truncate_text(value, max_chars=limit)
+
+
 def _summarize_for_trace(value: Any, *, max_chars: int = 2000) -> Any:
     if isinstance(value, str):
-        return _truncate_text(value, max_chars=max_chars)
-    if isinstance(value, (int, float, bool)) or value is None:
+        return _truncate_for_trace(value, max_chars=max_chars)
+    if isinstance(value, (int, float, bool)):
+        _trace_payload_limit(payload_chars=len(str(value)), max_chars=max_chars)
+        return value
+    if value is None:
         return value
 
     try:
@@ -1415,9 +1546,10 @@ def _summarize_for_trace(value: Any, *, max_chars: int = 2000) -> Any:
     except Exception:
         encoded = str(value)
 
-    if len(encoded) <= max_chars:
+    limit = _trace_payload_limit(payload_chars=len(encoded), max_chars=max_chars)
+    if len(encoded) <= limit:
         return value
-    return _truncate_text(encoded, max_chars=max_chars)
+    return _truncate_text(encoded, max_chars=limit)
 
 
 def _truncate_text(value: str, *, max_chars: int) -> str:

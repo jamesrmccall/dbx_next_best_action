@@ -22,3 +22,11 @@ env:
     value: "false"
   - name: NBA_DISABLE_OPENAI_TRACING
     value: "true"
+  - name: NBA_ENABLE_OPENAI_AUTOLOG
+    value: "false"
+  - name: NBA_TRACE_PAYLOAD_MAX_CHARS
+    value: "49152"
+  - name: NBA_TRACE_DEGRADED_FIELD_MAX_CHARS
+    value: "1200"
+  - name: NBA_TRACE_PAYLOAD_DEBUG
+    value: "false"

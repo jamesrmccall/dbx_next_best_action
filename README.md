@@ -158,6 +158,11 @@ Environment variables used by agent code:
 - `NBA_MLFLOW_EXPERIMENT` (default: `/Shared/nba-demo`)
 - `NBA_MLFLOW_EXPERIMENT_ID` (optional; recommended in app runtime to avoid experiment-name lookup/create behavior)
 - `MLFLOW_TRACKING_URI` (set to `databricks` in Databricks App runtime)
+- `NBA_DISABLE_OPENAI_TRACING` (default: `true`; keeps OpenAI Agents SDK native tracing disabled so manual MLflow spans remain authoritative)
+- `NBA_ENABLE_OPENAI_AUTOLOG` (default: `false`; set to `true` only if you explicitly want `mlflow.openai.autolog()` in addition to manual spans)
+- `NBA_TRACE_PAYLOAD_MAX_CHARS` (default: `49152`; request-level trace payload budget before automatic compact/degraded mode)
+- `NBA_TRACE_DEGRADED_FIELD_MAX_CHARS` (default: `1200`; per-field cap once degraded mode is active)
+- `NBA_TRACE_PAYLOAD_DEBUG` (default: `false`; logs when budget transitions to degraded mode)
 
 For OpenAI Agents SDK, ensure the OpenAI-compatible client is configured to point at the
 Databricks serving endpoint. If you use `databricks-openai`, set the endpoint and auth according
