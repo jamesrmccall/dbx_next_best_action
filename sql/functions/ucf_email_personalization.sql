@@ -11,7 +11,9 @@ RETURN (
     'top_brand', top_brand,
     'last_event', last_event,
     'last_event_type', last_event_type,
-    'last_event_date', last_event_date
+    'last_event_date', last_event_date,
+    'preferred_channel', preferred_channel,
+    'next_event_date', next_event_date
   ))
   FROM hcp_email_personalization_gold
   WHERE hcp_id = p_hcp_id

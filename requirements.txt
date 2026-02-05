@@ -5,3 +5,4 @@ fastapi
 uvicorn
 databricks-sdk>=0.30.0
 databricks-openai
+pytest
