@@ -1,7 +1,136 @@
 {
   "brands": ["FocusBrand", "CompetitorA", "CompetitorB", "CompetitorC"],
-  "specialties": ["Cardiology", "Endocrinology", "Primary Care"],
-  "states": ["CA", "NY", "TX", "FL", "IL", "PA", "MA", "NC", "GA", "WA"],
-  "cities": ["Los Angeles", "New York", "Houston", "Miami", "Chicago", "Philadelphia", "Boston", "Charlotte", "Atlanta", "Seattle"],
-  "institutions": ["City Medical Center", "Regional Health", "Lakeside Clinic", "Northview Hospital", "Metro Health"]
+  "first_names": [
+    "Avery",
+    "Jordan",
+    "Morgan",
+    "Taylor",
+    "Rowan",
+    "Riley",
+    "Casey",
+    "Quinn",
+    "Sloane",
+    "Dakota",
+    "Cameron",
+    "Parker",
+    "Emerson",
+    "Skyler",
+    "Hayden",
+    "Reese",
+    "Finley",
+    "Kai",
+    "Devon",
+    "Logan"
+  ],
+  "last_names": [
+    "Patel",
+    "Chen",
+    "Rivera",
+    "Brooks",
+    "Nguyen",
+    "Morris",
+    "Reed",
+    "Vega",
+    "Bennett",
+    "Diaz",
+    "Shaw",
+    "Morgan",
+    "Campbell",
+    "Price",
+    "Sullivan",
+    "Ramos",
+    "Wallace",
+    "Bailey",
+    "Cooper",
+    "Jenkins"
+  ],
+  "rep_first_names": [
+    "Alex",
+    "Jamie",
+    "Sam",
+    "Taylor",
+    "Maya",
+    "Aria",
+    "Noah",
+    "Leah",
+    "Evan",
+    "Nora",
+    "Milo",
+    "Rene"
+  ],
+  "rep_last_names": [
+    "Griffin",
+    "Stone",
+    "Mason",
+    "Khan",
+    "Murphy",
+    "Fox",
+    "Perry",
+    "Wells",
+    "Cruz",
+    "Turner",
+    "Hughes",
+    "Foster"
+  ],
+  "specialty_profiles": {
+    "Cardiology": {
+      "base_trx_range": [20, 54],
+      "digital_affinity": 0.4,
+      "field_affinity": 0.8
+    },
+    "Endocrinology": {
+      "base_trx_range": [16, 44],
+      "digital_affinity": 0.65,
+      "field_affinity": 0.55
+    },
+    "Primary Care": {
+      "base_trx_range": [10, 32],
+      "digital_affinity": 0.55,
+      "field_affinity": 0.45
+    }
+  },
+  "geo": [
+    { "city": "Los Angeles", "state": "CA", "region": "West" },
+    { "city": "San Diego", "state": "CA", "region": "West" },
+    { "city": "San Francisco", "state": "CA", "region": "West" },
+    { "city": "Seattle", "state": "WA", "region": "West" },
+    { "city": "Phoenix", "state": "AZ", "region": "West" },
+    { "city": "Dallas", "state": "TX", "region": "South" },
+    { "city": "Houston", "state": "TX", "region": "South" },
+    { "city": "Atlanta", "state": "GA", "region": "South" },
+    { "city": "Miami", "state": "FL", "region": "South" },
+    { "city": "Charlotte", "state": "NC", "region": "South" },
+    { "city": "Chicago", "state": "IL", "region": "Midwest" },
+    { "city": "Minneapolis", "state": "MN", "region": "Midwest" },
+    { "city": "Detroit", "state": "MI", "region": "Midwest" },
+    { "city": "New York", "state": "NY", "region": "Northeast" },
+    { "city": "Boston", "state": "MA", "region": "Northeast" },
+    { "city": "Philadelphia", "state": "PA", "region": "Northeast" }
+  ],
+  "institution_prefixes": [
+    "Summit",
+    "Riverside",
+    "Lakeside",
+    "Northview",
+    "Pioneer",
+    "Central",
+    "Harbor",
+    "Evergreen",
+    "Metro",
+    "Blue Ridge"
+  ],
+  "institution_suffixes": [
+    "Medical Group",
+    "Heart Institute",
+    "Specialty Clinic",
+    "Health Partners",
+    "Regional Center",
+    "Care Network"
+  ],
+  "event_catalog": [
+    { "event_type": "Conference", "event_name": "Cardiometabolic Summit" },
+    { "event_type": "Speaker Program", "event_name": "Precision Prescribing Forum" },
+    { "event_type": "Webinar", "event_name": "Outcomes & Access Roundtable" },
+    { "event_type": "Advisory Board", "event_name": "Peer Evidence Exchange" }
+  ]
 }

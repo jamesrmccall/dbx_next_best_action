@@ -231,6 +231,24 @@ def _first_value(row: Dict[str, Any]) -> Any:
     return next(iter(row.values()))
 
 
+def _as_float(value: Any) -> float | None:
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _as_int(value: Any) -> int | None:
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def _escape_single_quotes(value: str) -> str:
     return value.replace("'", "''")
 
@@ -287,17 +305,28 @@ def fetch_contacts(rep_id: str, limit: int = 200) -> list[Dict[str, Any]]:
       concat(p.first_name, ' ', p.last_name) AS name,
       p.specialty,
       p.institution,
-      coalesce(i.last_interaction_sentiment, 'neutral') AS lastInteraction,
-      coalesce(seg.segment, 'Unknown') AS segment
+      CASE
+        WHEN sig.last_touch_date IS NULL THEN 'No touchpoints logged'
+        WHEN sig.days_since_last_touch <= 0 THEN 'Touched today'
+        WHEN sig.days_since_last_touch = 1 THEN '1 day ago'
+        ELSE concat(cast(sig.days_since_last_touch as string), ' days ago')
+      END AS lastInteraction,
+      coalesce(seg.segment, 'Unknown') AS segment,
+      sp.territory AS territory,
+      sig.priority_score,
+      sig.intent_score,
+      sig.risk_score,
+      sig.risk_band,
+      cast(sig.last_touch_date as string) AS last_touch_date,
+      sig.days_since_last_touch,
+      sig.preferred_channel,
+      cast(sig.next_event_date as string) AS next_event_date
     FROM {settings.catalog}.{settings.schema}.sales_rep_patch sp
     JOIN {settings.catalog}.{settings.schema}.hcp_profile p ON sp.hcp_id = p.hcp_id
-    LEFT JOIN (
-      SELECT hcp_id, max_by(last_interaction_sentiment, month) AS last_interaction_sentiment
-      FROM {settings.catalog}.{settings.schema}.hcp_monthly_interactions
-      GROUP BY hcp_id
-    ) i ON p.hcp_id = i.hcp_id
+    LEFT JOIN {settings.catalog}.{settings.schema}.hcp_signals_gold sig ON p.hcp_id = sig.hcp_id
     LEFT JOIN {settings.catalog}.{settings.schema}.hcp_segment_gold seg ON p.hcp_id = seg.hcp_id
     WHERE sp.rep_id = '{safe_rep_id}'
+    ORDER BY coalesce(sig.priority_score, 0) DESC, p.last_name ASC
     LIMIT {int(limit)}
     """
     rows = _rows_as_dicts(execute_sql(statement))
@@ -314,9 +343,18 @@ def fetch_contacts(rep_id: str, limit: int = 200) -> list[Dict[str, Any]]:
             "lastInteraction": (
                 _value_case_insensitive(row, "lastInteraction")
                 or _value_case_insensitive(row, "last_interaction")
-                or "neutral"
+                or "No touchpoints logged"
             ),
             "segment": _value_case_insensitive(row, "segment") or "Unknown",
+            "territory": _value_case_insensitive(row, "territory") or "",
+            "priority_score": _as_float(_value_case_insensitive(row, "priority_score")),
+            "intent_score": _as_float(_value_case_insensitive(row, "intent_score")),
+            "risk_score": _as_float(_value_case_insensitive(row, "risk_score")),
+            "risk_band": _value_case_insensitive(row, "risk_band") or "",
+            "last_touch_date": _value_case_insensitive(row, "last_touch_date") or "",
+            "days_since_last_touch": _as_int(_value_case_insensitive(row, "days_since_last_touch")),
+            "preferred_channel": _value_case_insensitive(row, "preferred_channel") or "",
+            "next_event_date": _value_case_insensitive(row, "next_event_date") or "",
         }
         contacts.append(contact)
     logger.info("Fetched contacts for rep_id=%s count=%s", rep_id, len(contacts))

@@ -1,0 +1,57 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --background: 206 37% 97%;
+    --foreground: 210 31% 12%;
+    --card: 0 0% 100%;
+    --card-foreground: 210 31% 12%;
+    --primary: 189 66% 28%;
+    --primary-foreground: 206 40% 98%;
+    --secondary: 35 83% 89%;
+    --secondary-foreground: 26 63% 21%;
+    --muted: 204 33% 94%;
+    --muted-foreground: 214 19% 39%;
+    --accent: 191 42% 92%;
+    --accent-foreground: 199 75% 23%;
+    --border: 206 24% 85%;
+    --input: 206 24% 85%;
+    --ring: 188 71% 35%;
+    --danger: 0 80% 57%;
+    --danger-foreground: 0 0% 100%;
+    --radius: 0.9rem;
+  }
+
+  * {
+    @apply border-border;
+  }
+
+  body {
+    @apply min-h-screen bg-background font-sans text-foreground antialiased;
+    background-image:
+      radial-gradient(circle at 8% 0%, rgba(30, 123, 146, 0.1), transparent 48%),
+      radial-gradient(circle at 92% 14%, rgba(241, 183, 97, 0.14), transparent 41%),
+      linear-gradient(168deg, rgba(255, 255, 255, 0.86), rgba(237, 245, 250, 0.9));
+    background-attachment: fixed;
+  }
+
+  #root {
+    @apply min-h-screen;
+  }
+}
+
+@layer components {
+  .premium-shell {
+    @apply relative mx-auto w-full max-w-[1600px] px-4 pb-10 pt-6 sm:px-6 lg:px-8 lg:pt-8;
+  }
+
+  .glass-card {
+    @apply rounded-2xl border border-white/40 bg-white/80 shadow-[0_18px_60px_-28px_rgba(15,23,42,0.45)] backdrop-blur-sm;
+  }
+
+  .text-balance {
+    text-wrap: balance;
+  }
+}

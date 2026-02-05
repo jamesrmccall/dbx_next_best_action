@@ -5,6 +5,15 @@ export type Hcp = {
   institution: string;
   lastInteraction: string;
   segment: string;
+  territory?: string;
+  priority_score?: number;
+  intent_score?: number;
+  risk_score?: number;
+  risk_band?: string;
+  last_touch_date?: string;
+  days_since_last_touch?: number;
+  preferred_channel?: string;
+  next_event_date?: string;
 };
 
 export type SalesRep = {
@@ -47,6 +56,16 @@ export type SignalsResponse = {
   content_downloads_last_3m?: number;
   webinar_signups_last_3m?: number;
   form_fills_last_3m?: number;
+  priority_score?: number;
+  intent_score?: number;
+  risk_score?: number;
+  risk_band?: string;
+  days_since_last_touch?: number;
+  last_touch_date?: string;
+  preferred_channel?: string;
+  next_event_date?: string;
+  trx_trend_6m?: number[];
+  engagement_trend_6m?: number[];
 };
 
 export type HealthStatus = {
